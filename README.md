@@ -2,7 +2,7 @@
 
 A persistent 2D world RPG for the family, in the spirit of Ultima Online with Stardew Valley's warmth. All names, art and lore are original.
 
-**Status:** first slice. A seed-generated continent you can walk around, with a compass, a map that fills in as you explore, and waystones to attune. No skills, crafting or other players yet.
+**Status:** first slice. A seed-generated continent (24,000 tiles, about 25–30 minutes from the starting town to the coast) with 26 regions, streams, ponds, about a landmark per minute of walking and 72 waystones. Compass, a map that fills in as you explore, waystones to attune, landmarks to discover. No skills, crafting or other players yet.
 
 ![The continent, seed "waystone"](docs/maps/map-waystone-annotated.png)
 

@@ -12,11 +12,17 @@ export interface WorldGenConfig {
   climate: { moistureWavelength: number; temperatureNoiseWavelength: number; temperatureNoiseAmount: number; heightCooling: number };
   volcanoIsle: { offsetX: number; offsetY: number; radius: number };
   lakes: { wavelength: number; threshold: number };
+  borders: { wobble: number; wobbleWavelength: number };
+  variety: { wavelength: number; threshold: number; rareWavelength: number; rareThreshold: number };
+  rivers: { wavelength: number; width: number; maxHeight: number };
+  ponds: { wavelength: number; threshold: number; minMoisture: number };
+  cover: { wavelength: number; broadWavelength: number };
 }
 
 export type RegionId =
-  | "deep_sea" | "sea" | "lake" | "beach" | "meadow" | "forest" | "deep_forest" | "swamp"
-  | "savanna" | "desert" | "tundra" | "taiga" | "snow" | "mountain" | "peak" | "ash" | "lava";
+  | "deep_sea" | "sea" | "lake" | "stream" | "beach" | "meadow" | "flower_field" | "heath"
+  | "forest" | "birch_wood" | "autumn_wood" | "deep_forest" | "fungal_wood" | "jungle" | "swamp"
+  | "savanna" | "desert" | "badlands" | "dry_wash" | "tundra" | "taiga" | "snow" | "mountain" | "peak" | "ash" | "lava";
 
 export interface TileSample {
   height: number;      // < seaLevel is water
@@ -31,6 +37,8 @@ export interface World {
   volcano: { x: number; y: number; r: number };
   sample(x: number, y: number): TileSample;
   height(x: number, y: number): number;
+  /** Plant cover 0..1: groves (high) and clearings (low). For decoration density. */
+  cover(x: number, y: number): number;
 }
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -51,6 +59,14 @@ export function createWorld(seed: string, size: number, cfg: WorldGenConfig): Wo
   const nMoist = makeSimplex(s ^ 0x7007);
   const nTemp = makeSimplex(s ^ 0x8008);
   const nLake = makeSimplex(s ^ 0x9009);
+  const nWobX = makeSimplex(s ^ 0xa00a);
+  const nWobY = makeSimplex(s ^ 0xb00b);
+  const nVar = makeSimplex(s ^ 0xc00c);
+  const nRare = makeSimplex(s ^ 0xd00d);
+  const nRiver = makeSimplex(s ^ 0xe00e);
+  const nRiverWarp = makeSimplex(s ^ 0xf00f);
+  const nPond = makeSimplex(s ^ 0x1110);
+  const nCover = makeSimplex(s ^ 0x1221);
 
   // Volcano isle: mirrored into a seed-chosen quadrant, always out at sea.
   const qx = (s & 1) ? 1 : -1;
@@ -61,9 +77,8 @@ export function createWorld(seed: string, size: number, cfg: WorldGenConfig): Wo
     r: size * cfg.volcanoIsle.radius,
   };
 
-  const C = cfg.continent;
-  const R = cfg.relief;
-  const K = cfg.climate;
+  const C = cfg.continent, R = cfg.relief, K = cfg.climate;
+  const B = cfg.borders, V = cfg.variety, RV = cfg.rivers, P = cfg.ponds, CV = cfg.cover;
 
   function height(x: number, y: number): number {
     const nx = x / size - 0.5;
@@ -96,21 +111,46 @@ export function createWorld(seed: string, size: number, cfg: WorldGenConfig): Wo
     return h;
   }
 
+  function cover(x: number, y: number): number {
+    const a = fbm(nCover, x / CV.wavelength, y / CV.wavelength, 3);
+    const b = fbm(nCover, x / CV.broadWavelength + 50, y / CV.broadWavelength - 50, 2);
+    return clamp(0.5 + a * 0.75 + b * 0.5, 0, 1);
+  }
+
   function sample(x: number, y: number): TileSample {
     const h = height(x, y);
-    const lat = (y / size) * 2 - 1; // -1 north .. 1 south
-    let temperature = lat * 0.85 + 0.04 + fbm(nTemp, x / K.temperatureNoiseWavelength, y / K.temperatureNoiseWavelength, 3) * K.temperatureNoiseAmount;
+    // Read climate through a small wobble so region borders are ragged, not smooth curves.
+    const cx = x + B.wobble * fbm(nWobX, x / B.wobbleWavelength, y / B.wobbleWavelength, 3);
+    const cy = y + B.wobble * fbm(nWobY, x / B.wobbleWavelength, y / B.wobbleWavelength, 3);
+    const lat = (cy / size) * 2 - 1; // -1 north .. 1 south
+    let temperature = lat * 0.8 + 0.1 + fbm(nTemp, cx / K.temperatureNoiseWavelength, cy / K.temperatureNoiseWavelength, 3) * K.temperatureNoiseAmount;
     temperature -= Math.max(0, h - 0.1) * K.heightCooling;
     temperature = clamp(temperature, -1, 1);
-    const moisture = clamp(0.5 - Math.max(0, lat) * 0.18 + 0.5 * 1.7 * fbm(nMoist, x / K.moistureWavelength, y / K.moistureWavelength, 4), 0, 1);
+    const moisture = clamp(0.5 - Math.max(0, lat) * 0.18 + 0.5 * 1.7 * fbm(nMoist, cx / K.moistureWavelength, cy / K.moistureWavelength, 4), 0, 1);
+    const variety = fbm(nVar, cx / V.wavelength, cy / V.wavelength, 3) * 1.6;      // about -1..1
+    const rare = fbm(nRare, cx / V.rareWavelength, cy / V.rareWavelength, 3) * 0.5 + 0.5; // 0..1
 
     let region: RegionId;
     const vd = Math.hypot(x - volcano.x, y - volcano.y) / volcano.r;
     if (h < cfg.seaLevel) {
       region = h < cfg.seaLevel - 0.035 ? "deep_sea" : "sea";
-    } else if (vd < 1.5) {
+      return { height: h, temperature, moisture, region };
+    }
+    if (vd < 1.5) {
       region = vd < 0.14 ? "lava" : h < cfg.beachHeight ? "beach" : "ash";
-    } else if (h < cfg.beachHeight) {
+      return { height: h, temperature, moisture, region };
+    }
+    // Streams: a thin band where warped noise crosses zero, in the lowlands. Width wobbles.
+    if (h > cfg.beachHeight && h < RV.maxHeight && temperature > -0.55) {
+      const rx = x + 400 * fbm(nRiverWarp, x / 1500, y / 1500, 2), ry = y + 400 * fbm(nRiverWarp, x / 1500 + 9, y / 1500 - 9, 2);
+      const band = Math.abs(fbm(nRiver, rx / RV.wavelength, ry / RV.wavelength, 3));
+      const width = RV.width * (0.55 + 0.9 * (fbm(nRiver, x / 900 + 30, y / 900, 2) * 0.5 + 0.5)) * smoothstep(RV.maxHeight, RV.maxHeight - 0.08, h);
+      if (band < width) {
+        region = moisture < 0.38 && temperature > 0.3 ? "dry_wash" : "stream";
+        return { height: h, temperature, moisture, region };
+      }
+    }
+    if (h < cfg.beachHeight) {
       region = temperature < -0.5 ? "snow" : "beach";
     } else if (h > cfg.peakHeight) {
       region = "peak";
@@ -118,21 +158,27 @@ export function createWorld(seed: string, size: number, cfg: WorldGenConfig): Wo
       region = temperature < -0.35 ? "snow" : "mountain";
     } else if (h < 0.26 && fbm(nLake, x / cfg.lakes.wavelength, y / cfg.lakes.wavelength, 3) * 0.5 + 0.5 > cfg.lakes.threshold) {
       region = "lake";
+    } else if (h < 0.3 && moisture > P.minMoisture && fbm(nPond, x / P.wavelength, y / P.wavelength, 2) * 0.5 + 0.5 > P.threshold) {
+      region = "lake"; // small pond
     } else if (temperature < -0.5) {
       region = "snow";
     } else if (temperature < -0.22) {
-      region = moisture > 0.5 ? "taiga" : "tundra";
+      region = moisture > 0.5 ? "taiga" : variety > V.threshold ? "taiga" : variety < -V.threshold ? "heath" : "tundra";
     } else if (temperature > 0.42) {
-      region = moisture < 0.42 ? "desert" : moisture < 0.58 ? "savanna" : moisture > 0.72 && h < 0.14 ? "swamp" : "forest";
+      if (moisture < 0.42) region = variety > V.threshold ? "badlands" : "desert";
+      else if (moisture < 0.58) region = "savanna";
+      else if (moisture > 0.72 && h < 0.14) region = "swamp";
+      else region = "jungle";
     } else {
       if (moisture > 0.74 && h < 0.14) region = "swamp";
-      else if (moisture > 0.64) region = "deep_forest";
-      else if (moisture > 0.47) region = "forest";
-      else if (temperature > 0.25 && moisture < 0.3) region = "savanna";
-      else region = "meadow";
+      else if (moisture > 0.64) region = rare > V.rareThreshold ? "fungal_wood" : "deep_forest";
+      else if (moisture > 0.47) {
+        region = variety > V.threshold ? "birch_wood" : variety < -V.threshold && temperature < 0.2 ? "autumn_wood" : "forest";
+      } else if (temperature > 0.25 && moisture < 0.3) region = "savanna";
+      else region = variety > V.threshold ? "flower_field" : variety < -V.threshold && moisture > 0.36 ? "heath" : "meadow";
     }
     return { height: h, temperature, moisture, region };
   }
 
-  return { seed, size, volcano, sample, height };
+  return { seed, size, volcano, sample, height, cover };
 }

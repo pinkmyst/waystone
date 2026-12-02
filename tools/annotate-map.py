@@ -23,11 +23,11 @@ F, FS = font(int(30 * S)), font(int(20 * S))
 sx, sy = info["start"]["x"] * k, info["start"]["y"] * k
 
 # Danger rings every 10 minutes of walking (3,000 tiles).
-ring = 3000
+ring = 2000
 for i in range(1, 12):
     r = i * ring * k
     d.ellipse([sx - r, sy - r, sx + r, sy + r], outline=(255, 255, 255, 70), width=max(1, int(2 * S)))
-    d.text((sx + r * 0.707 + 4, sy - r * 0.707), f"{i * 10} min", fill=(255, 255, 255, 150), font=FS)
+    d.text((sx + r * 0.707 + 4, sy - r * 0.707), f"{i * 400 // 60 if False else round(i * 2000 / 300)} min", fill=(255, 255, 255, 150), font=FS)
 
 # Waystones.
 for w in info["waystones"]:
@@ -44,7 +44,7 @@ d.text((v["x"] * k - 70 * S, v["y"] * k + v["r"] * k * 1.5), "Volcano Isle", fil
 # Scale bar: 10 minutes of walking = 3,000 tiles.
 bx, by, bl = 40 * S, W - 60 * S, ring * k
 d.rectangle([bx, by, bx + bl, by + 10 * S], fill=(255, 255, 255, 230))
-d.text((bx, by - 34 * S), "10 minutes on foot (3,000 tiles)", fill=(255, 255, 255, 255), font=FS, stroke_width=int(2 * S), stroke_fill=(0, 0, 0, 255))
+d.text((bx, by - 34 * S), "About 7 minutes on foot (2,000 tiles)", fill=(255, 255, 255, 255), font=FS, stroke_width=int(2 * S), stroke_fill=(0, 0, 0, 255))
 
 # Title.
 d.text((40 * S, 30 * S), f"Waystone  ·  seed \"{info['seed']}\"  ·  {info['size']:,} tiles across", fill=(255, 255, 255, 255), font=F, stroke_width=int(3 * S), stroke_fill=(0, 0, 0, 255))
@@ -52,7 +52,7 @@ d.text((40 * S, 30 * S), f"Waystone  ·  seed \"{info['seed']}\"  ·  {info['siz
 out = Image.alpha_composite(im, ov)
 # Legend panel on the right.
 used = [r for r in regions if r["id"] in info["regionShareOfLand"] or r["id"] in ("deep_sea", "sea", "lake", "peak", "lava")]
-lw = int(330 * S)
+lw = int(360 * S)
 canvas = Image.new("RGBA", (W + lw, W), (20, 28, 44, 255))
 canvas.paste(out, (0, 0))
 d = ImageDraw.Draw(canvas)
@@ -62,7 +62,7 @@ for r in used:
     d.rectangle([W + 24 * S, y, W + 54 * S, y + 26 * S], fill=r["map"], outline=(0, 0, 0))
     share = info["regionShareOfLand"].get(r["id"])
     label = r["name"] + (f"  {share}%" if share is not None else "")
-    d.text((W + 66 * S, y), label, fill="white", font=FS); y += 38 * S
+    d.text((W + 66 * S, y), label, fill="white", font=FS); y += 33 * S
 y += 20 * S
 d.polygon([(W + 39 * S, y), (W + 49 * S, y + 14 * S), (W + 39 * S, y + 28 * S), (W + 29 * S, y + 14 * S)], fill=(120, 220, 255))
 d.text((W + 66 * S, y), f"Waystone ({len(info['waystones'])})", fill="white", font=FS); y += 40 * S

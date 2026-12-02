@@ -4,7 +4,8 @@ import Phaser from "phaser";
 import worldgen from "../../../content/base/worldgen.json";
 import regionsData from "../../../content/base/regions.json";
 import { createWorld, type RegionId, type WorldGenConfig } from "../../shared/src/world/generator";
-import { findStartTown, placeWaystones, isWalkable } from "../../shared/src/world/layout";
+import { findStartTown, placeWaystones, isWalkable, landmarksIn, landmarkInCell, type Landmark } from "../../shared/src/world/layout";
+import { drawChunk } from "./draw-land";
 import { hash2, seedToInt } from "../../shared/src/world/noise";
 
 const TILE = 32;          // pixels per tile
@@ -14,11 +15,11 @@ const FOG_CELL = 64;      // tiles per explored-map cell
 const REVEAL = 56;        // tiles revealed around the player
 const params = new URLSearchParams(location.search);
 const SEED = params.get("seed") ?? "waystone";
-const SIZE = Number(params.get("size") ?? 36000);
+const SIZE = Number(params.get("size") ?? 24000);
 const hudCanvas = document.getElementById("hud") as HTMLCanvasElement;
-const SAVE_KEY = `waystone-walk-v1-${SEED}-${SIZE}`;
+const SAVE_KEY = `waystone-walk-v2-${SEED}-${SIZE}`;
 
-const regions = regionsData.regions as { id: RegionId; name: string; walkable: boolean; map: string }[];
+const regions = regionsData.regions as { id: RegionId; name: string; walkable: boolean; map: string; speed?: number }[];
 const regionInfo = new Map(regions.map((r) => [r.id, r]));
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const REGION_RGB = new Map(regions.map((r) => [r.id, rgb(r.map)]));
@@ -27,9 +28,10 @@ const REGION_LIST = regions.map((r) => r.id);
 const world = createWorld(SEED, SIZE, worldgen as WorldGenConfig);
 const seedInt = seedToInt(SEED);
 const start = findStartTown(world);
-const waystones = placeWaystones(world, start, Math.round(SIZE / 12));
+const waystones = placeWaystones(world, start, Math.round(SIZE / 14)); // about 6 minutes apart
+const SENSE = 700; // tiles: the compass feels a dormant waystone this close (about 2 minutes)
 
-interface Save { x: number; y: number; fog: string; attuned: number[]; walkedSec: number }
+interface Save { x: number; y: number; fog: string; attuned: number[]; walkedSec: number; found?: string[] }
 function loadSave(): Save | null {
   try { const s = localStorage.getItem(SAVE_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
 }
@@ -44,70 +46,6 @@ const fromB64 = (b: string, into: Uint8Array) => { const s = atob(b); for (let i
 // ---------- Chunk drawing ----------
 interface ChunkData { key: string; img: Phaser.GameObjects.Image; regions: Uint8Array; lastUsed: number }
 
-function drawChunk(cx: number, cy: number): { canvas: HTMLCanvasElement; regions: Uint8Array } {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = CHUNK * TILE;
-  const g = canvas.getContext("2d")!;
-  const x0 = cx * CHUNK, y0 = cy * CHUNK;
-  const H = new Float32Array((CHUNK + 2) * (CHUNK + 2));
-  for (let j = 0; j < CHUNK + 2; j++) for (let i = 0; i < CHUNK + 2; i++) H[j * (CHUNK + 2) + i] = world.height(x0 + i - 1, y0 + j - 1);
-  const reg = new Uint8Array(CHUNK * CHUNK);
-  const decor: [number, number, RegionId, number][] = [];
-  for (let j = 0; j < CHUNK; j++) {
-    for (let i = 0; i < CHUNK; i++) {
-      const tx = x0 + i, ty = y0 + j;
-      const r = world.sample(tx, ty).region;
-      reg[j * CHUNK + i] = REGION_LIST.indexOf(r);
-      const h = (a: number, b: number) => H[(j + 1 + b) * (CHUNK + 2) + (i + 1 + a)];
-      const [cr, cg, cb] = REGION_RGB.get(r)!;
-      const water = !isWalkable(r) && r !== "peak";
-      const shade = water ? 1 + h(0, 0) * 1.5 : 1 - ((h(1, 0) - h(-1, 0)) + (h(0, 1) - h(0, -1))) * 260;
-      const jit = 0.94 + hash2(seedInt, tx, ty) * 0.1;
-      const k = Math.max(0.55, Math.min(1.4, shade)) * jit;
-      g.fillStyle = `rgb(${cr * k | 0},${cg * k | 0},${cb * k | 0})`;
-      g.fillRect(i * TILE, j * TILE, TILE, TILE);
-      const roll = hash2(seedInt ^ 0x5eed, tx, ty);
-      if (roll < 0.6) decor.push([i, j, r, roll]);
-    }
-  }
-  // Decorations drawn after ground so they overlap neighbouring tiles.
-  for (const [i, j, r, roll] of decor) {
-    const px = i * TILE + TILE / 2 + (hash2(seedInt, tx(i), j) - 0.5) * 12;
-    const py = j * TILE + TILE / 2 + (hash2(seedInt, j, tx(i)) - 0.5) * 12;
-    function tx(n: number) { return x0 + n + cy * 7; }
-    if ((r === "forest" && roll < 0.3) || (r === "deep_forest" && roll < 0.55) || (r === "swamp" && roll < 0.08)) {
-      g.fillStyle = "rgba(0,0,0,0.25)"; g.beginPath(); g.ellipse(px + 4, py + 10, 13, 6, 0, 0, 7); g.fill();
-      g.fillStyle = "#5b3b22"; g.fillRect(px - 2, py, 4, 10);
-      g.fillStyle = r === "deep_forest" ? "#1c4a22" : r === "swamp" ? "#3e5a33" : "#2f6b2c";
-      g.beginPath(); g.arc(px, py - 4, 12 + roll * 6, 0, 7); g.fill();
-      g.fillStyle = "rgba(255,255,255,0.10)"; g.beginPath(); g.arc(px - 4, py - 8, 6, 0, 7); g.fill();
-    } else if ((r === "taiga" && roll < 0.4) || (r === "tundra" && roll < 0.04) || (r === "snow" && roll < 0.03)) {
-      g.fillStyle = "rgba(0,0,0,0.25)"; g.beginPath(); g.ellipse(px + 4, py + 12, 10, 5, 0, 0, 7); g.fill();
-      g.fillStyle = "#24463a";
-      g.beginPath(); g.moveTo(px, py - 20); g.lineTo(px + 11, py + 10); g.lineTo(px - 11, py + 10); g.fill();
-      if (r !== "taiga" || roll < 0.15) { g.fillStyle = "#f2f6f8"; g.beginPath(); g.moveTo(px, py - 20); g.lineTo(px + 5, py - 8); g.lineTo(px - 5, py - 8); g.fill(); }
-    } else if ((r === "mountain" && roll < 0.12) || (r === "snow" && roll < 0.06) || (r === "ash" && roll < 0.1) || (r === "desert" && roll < 0.015)) {
-      g.fillStyle = r === "ash" ? "#2c2626" : "#6f6861";
-      g.beginPath(); g.moveTo(px - 10, py + 8); g.lineTo(px - 6, py - 6); g.lineTo(px + 5, py - 8); g.lineTo(px + 11, py + 8); g.fill();
-      g.fillStyle = "rgba(255,255,255,0.18)"; g.fillRect(px - 5, py - 5, 6, 3);
-    } else if (r === "desert" && roll < 0.025) {
-      g.fillStyle = "#4f7d3a"; g.fillRect(px - 3, py - 14, 6, 22); g.fillRect(px - 10, py - 6, 7, 4); g.fillRect(px - 10, py - 12, 4, 8); g.fillRect(px + 3, py - 2, 7, 4); g.fillRect(px + 6, py - 8, 4, 8);
-    } else if ((r === "meadow" && roll < 0.05) || (r === "savanna" && roll < 0.05)) {
-      g.fillStyle = r === "savanna" ? "#8a8a3c" : "#4e8a34"; g.beginPath(); g.arc(px, py, 7, 0, 7); g.fill();
-    } else if (r === "meadow" && roll < 0.12) {
-      const c = ["#f4f1de", "#f2cc8f", "#e07a5f", "#c5a3ff"][Math.floor(roll * 100) % 4];
-      g.fillStyle = c; for (let f = 0; f < 3; f++) g.fillRect(px - 6 + f * 5, py - 3 + ((f * 7) % 5), 3, 3);
-    } else if (r === "swamp" && roll < 0.25) {
-      g.strokeStyle = "#6f8a4a"; g.lineWidth = 2; g.beginPath();
-      for (let f = -1; f <= 1; f++) { g.moveTo(px + f * 4, py + 8); g.lineTo(px + f * 6, py - 8); } g.stroke();
-    } else if ((r === "sea" || r === "lake") && roll < 0.03) {
-      g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 2; g.beginPath(); g.arc(px, py + 6, 8, 3.6, 5.8); g.stroke();
-    } else if (r === "lava" && roll < 0.2) {
-      g.fillStyle = "#ffd166"; g.fillRect(px - 3, py - 3, 6, 6);
-    }
-  }
-  return { canvas, regions: reg };
-}
 
 // ---------- Explored map: drawn cell by cell as land is revealed ----------
 const MPC = 4;                 // map pixels per fog cell (16 tiles per pixel)
@@ -138,6 +76,10 @@ class WalkScene extends Phaser.Scene {
   touch = navigator.maxTouchPoints > 0;
   stick: { id: number; ox: number; oy: number; x: number; y: number } | null = null;
   mouseWalk = false;
+  found = new Map<string, Landmark>();   // discovered landmarks
+  sensed = new Set<number>();            // waystones already announced as sensed
+  nearWs = -1; nearWsDist = Infinity;
+  lastScan = 0;
   look: { x: number; y: number; text: string; until: number } | null = null;
   buttons: { label: string; x: number; y: number; w: number; h: number; act: () => void }[] = [];
   player!: Phaser.GameObjects.Container;
@@ -151,7 +93,8 @@ class WalkScene extends Phaser.Scene {
 
   create() {
     const save = loadSave();
-    if (save) { this.px = save.x; this.py = save.y; fromB64(save.fog, fog); save.attuned.forEach((i) => this.attuned.add(i)); this.walkedSec = save.walkedSec; }
+    if (save) { this.px = save.x; this.py = save.y; fromB64(save.fog, fog); save.attuned.forEach((i) => this.attuned.add(i)); this.walkedSec = save.walkedSec;
+      for (const id of save.found ?? []) { const [cx, cy] = id.split(",").map(Number); const l = landmarkInCell(world, cx, cy, start); if (l) this.found.set(id, l); } }
     this.attuned.add(0); // the starting town's waystone
     for (let cy = 0; cy < FOG_N; cy++) for (let cx = 0; cx < FOG_N; cx++) if (fogGet(cx, cy)) paintMapCell(cx, cy);
 
@@ -235,7 +178,9 @@ class WalkScene extends Phaser.Scene {
     const tx = wp.x / TILE, ty = wp.y / TILE;
     let text: string;
     const wi = waystones.findIndex((w) => Math.hypot(w.x + 0.5 - tx, w.y + 0.2 - ty) < 1.6);
-    if (wi >= 0) text = this.attuned.has(wi) ? "Waystone (attuned)" : "Dormant waystone: walk up to attune it";
+    const lm = landmarksIn(world, tx - 3, ty - 3, tx + 3, ty + 3, start)[0];
+    if (wi < 0 && lm) text = lm.name;
+    else if (wi >= 0) text = this.attuned.has(wi) ? "Waystone (attuned)" : "Dormant waystone: walk up to attune it";
     else if (Math.hypot(start.x - tx, start.y - ty) < 10) text = "Starting Town";
     else if (Math.hypot(this.px - tx, this.py - ty) < 0.8) text = "You";
     else { const r = this.regionAt(tx, ty); text = regionInfo.get(r)!.name + (isWalkable(r) ? "" : " (can't walk here)"); }
@@ -271,7 +216,7 @@ class WalkScene extends Phaser.Scene {
       const key = `${cx},${cy}`; const have = this.chunks.get(key);
       if (have) { have.lastUsed = this.time.now; continue; }
       if (built >= 2) continue; // spread work over frames
-      const { canvas, regions } = drawChunk(cx, cy);
+      const { canvas, regions } = drawChunk(world, seedInt, cx, cy, CHUNK, TILE, REGION_LIST, REGION_RGB, start);
       const tkey = `chunk:${key}`;
       this.textures.addCanvas(tkey, canvas);
       const img = this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setDepth(0);
@@ -303,7 +248,7 @@ class WalkScene extends Phaser.Scene {
     if (!this.mapOpen && (mx || my)) {
       const len = Math.hypot(mx, my); mx /= len; my /= len;
       this.facing = Math.atan2(my, mx);
-      const sp = WALK * throttle * (k.SHIFT.isDown ? 1.8 : 1) * (this.testSpeed ? 8 : 1) * dt;
+      const sp = WALK * throttle * (regionInfo.get(this.regionAt(this.px, this.py))!.speed ?? 1) * (k.SHIFT.isDown ? 1.8 : 1) * (this.testSpeed ? 8 : 1) * dt;
       const nx = this.px + mx * sp, ny = this.py + my * sp;
       const ok = (x: number, y: number) => x > 1 && y > 1 && x < SIZE - 1 && y < SIZE - 1 && isWalkable(this.regionAt(x, y));
       if (ok(nx, ny)) { this.px = nx; this.py = ny; }
@@ -321,6 +266,20 @@ class WalkScene extends Phaser.Scene {
     if (here !== this.lastRegion) { this.lastRegion = here; this.regionSince = this.time.now; }
     else if (here !== this.announced && this.time.now - this.regionSince > 1500) { this.announced = here; this.showToast(regionInfo.get(here)!.name); }
 
+    // Landmarks: discovered when you come within 7 tiles.
+    if (this.time.now - this.lastScan > 250) {
+      this.lastScan = this.time.now;
+      for (const l of landmarksIn(world, this.px - 7, this.py - 7, this.px + 7, this.py + 7, start)) {
+        if (this.found.has(l.id)) continue;
+        this.found.set(l.id, l);
+        this.showToast(`Discovered: ${l.name}`);
+      }
+      // Sense the nearest dormant waystone.
+      this.nearWs = -1; this.nearWsDist = Infinity;
+      waystones.forEach((w, i) => { if (this.attuned.has(i)) return; const d = Math.hypot(w.x - this.px, w.y - this.py); if (d < this.nearWsDist) { this.nearWsDist = d; this.nearWs = i; } });
+      if (this.nearWsDist < SENSE && !this.sensed.has(this.nearWs)) { this.sensed.add(this.nearWs); this.showToast("You sense a waystone nearby"); }
+    }
+
     // Waystones: attune by walking up to one.
     waystones.forEach((w, i) => {
       if (!this.attuned.has(i) && Math.hypot(w.x + 0.5 - this.px, w.y + 0.5 - this.py) < 2.5) {
@@ -335,7 +294,7 @@ class WalkScene extends Phaser.Scene {
 
   save() {
     this.lastSave = this.time.now;
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ x: this.px, y: this.py, fog: toB64(fog), attuned: [...this.attuned], walkedSec: this.walkedSec } satisfies Save)); } catch { /* storage full or blocked */ }
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ x: this.px, y: this.py, fog: toB64(fog), attuned: [...this.attuned], walkedSec: this.walkedSec, found: [...this.found.keys()] } satisfies Save)); } catch { /* storage full or blocked */ }
   }
 
   // HUD is a plain 2D canvas laid over the game (compass, minimap, full map, text).
@@ -355,6 +314,8 @@ class WalkScene extends Phaser.Scene {
       g.strokeStyle = "#cfb77a"; g.lineWidth = 3; g.strokeRect(ox, oy, S, S);
       const P = (x: number, y: number) => [ox + (x - cx0) * f, oy + (y - cy0) * f];
       waystones.forEach((w, i) => { if (fogGet(Math.floor(w.x / FOG_CELL), Math.floor(w.y / FOG_CELL))) { const [x, y] = P(w.x, w.y); g.fillStyle = this.attuned.has(i) ? "#78dcff" : "#8a8d98"; g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.fillRect(-5, -5, 10, 10); g.strokeStyle = "#000"; g.lineWidth = 1.5; g.strokeRect(-5, -5, 10, 10); g.restore(); } });
+      g.fillStyle = "#f2cc8f"; g.strokeStyle = "#000"; g.lineWidth = 1;
+      for (const l of this.found.values()) { const [lx, ly] = P(l.x, l.y); if (lx > ox && lx < ox + S && ly > oy && ly < oy + S) { g.beginPath(); g.arc(lx, ly, this.mapZoom === 3 ? 2 : 3.5, 0, 7); g.fill(); g.stroke(); if (this.mapZoom === 1) { g.font = "12px Segoe UI, sans-serif"; g.textAlign = "left"; g.fillStyle = "#fff6d5"; g.fillText(l.name, lx + 6, ly + 4); g.fillStyle = "#f2cc8f"; } } }
       const [tx, ty] = P(start.x, start.y); g.fillStyle = "#ffd166"; g.beginPath(); g.arc(tx, ty, 7, 0, 7); g.fill(); g.strokeStyle = "#000"; g.lineWidth = 2; g.stroke();
       const [mx, my] = P(this.px, this.py);
       g.fillStyle = "#fff"; g.beginPath(); g.arc(mx, my, 5, 0, 7); g.fill();
@@ -386,6 +347,12 @@ class WalkScene extends Phaser.Scene {
       g.strokeStyle = "#ffd166"; g.lineWidth = 4; g.beginPath(); g.moveTo(ccx, ccy); g.lineTo(ccx + Math.cos(a) * (R - 26), ccy + Math.sin(a) * (R - 26)); g.stroke();
       g.fillStyle = "#ffd166"; g.beginPath(); g.arc(ccx + Math.cos(a) * (R - 26), ccy + Math.sin(a) * (R - 26), 5, 0, 7); g.fill();
     }
+    if (this.nearWs >= 0 && this.nearWsDist < SENSE) {
+      const w = waystones[this.nearWs], a = Math.atan2(w.y - this.py, w.x - this.px), rr = R - 8;
+      const bx = ccx + Math.cos(a) * rr, by = ccy + Math.sin(a) * rr;
+      const pulse = 0.6 + 0.4 * Math.sin(this.time.now / 250);
+      g.save(); g.translate(bx, by); g.rotate(Math.PI / 4); g.globalAlpha = pulse; g.fillStyle = "#78dcff"; g.fillRect(-6, -6, 12, 12); g.strokeStyle = "#0a1e3c"; g.lineWidth = 2; g.strokeRect(-6, -6, 12, 12); g.restore(); g.globalAlpha = 1;
+    }
     g.textBaseline = "alphabetic";
 
     // Look label (left click)
@@ -404,10 +371,10 @@ class WalkScene extends Phaser.Scene {
     }
 
     // Status text
-    const ring = 1 + Math.floor(tdist / 3000), t = Math.floor(this.walkedSec);
+    const ring = 1 + Math.floor(tdist / 2000), t = Math.floor(this.walkedSec);
     const lines = [
       `${regionInfo.get(this.lastRegion ?? "meadow")!.name}   ·   danger ring ${ring}`,
-      `Town: ${(tdist / WALK / 60).toFixed(1)} min walk   ·   Waystones ${this.attuned.size}/${waystones.length}`,
+      `Town: ${(tdist / WALK / 60).toFixed(1)} min walk   ·   Waystones ${this.attuned.size}/${waystones.length}   ·   Discoveries ${this.found.size}${this.nearWsDist < SENSE ? `   ·   Waystone sensed ~${(this.nearWsDist / WALK / 60).toFixed(1)} min` : ""}`,
       `Walked ${Math.floor(t / 60)}m ${t % 60}s   ·   x ${this.px.toFixed(0)}  y ${this.py.toFixed(0)}${this.testSpeed ? "   ·   TEST SPEED x8" : ""}`,
       this.touch ? "" : `Right mouse or WASD walk · Left click look · Shift run · M map · T fast · wheel zoom`,
     ].filter(Boolean);

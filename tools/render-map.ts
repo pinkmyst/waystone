@@ -1,5 +1,5 @@
 // Renders the whole continent to a PNG plus a JSON of landmarks and region stats.
-// Usage: npx tsx tools/render-map.ts --seed waystone --size 36000 --px 2048 --out out/map
+// Usage: npx tsx tools/render-map.ts --seed waystone --size 24000 --px 2048 --out out/map
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { PNG } from "pngjs";
@@ -8,10 +8,10 @@ import { findStartTown, placeWaystones, isWalkable } from "../packages/shared/sr
 
 const arg = (k: string, d: string) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const seed = arg("seed", "waystone");
-const size = Number(arg("size", "36000"));
+const size = Number(arg("size", "24000"));
 const px = Number(arg("px", "2048"));
 const out = arg("out", `out/map-${seed}-${size}`);
-const spacing = Number(arg("waystone-spacing", String(Math.round(size / 12))));
+const spacing = Number(arg("waystone-spacing", String(Math.round(size / 14))));
 
 const cfg: WorldGenConfig = JSON.parse(readFileSync("content/base/worldgen.json", "utf8"));
 const regions: { id: string; name: string; map: string }[] = JSON.parse(readFileSync("content/base/regions.json", "utf8")).regions;

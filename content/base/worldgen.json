@@ -1,7 +1,7 @@
 {
-  "_note": "Tunable numbers for the continent generator. Distances are in tiles (5 tiles = 1 second of walking).",
+  "_note": "Tunable numbers for the continent generator. Distances are in tiles (5 tiles = 1 second of walking). World size is set by the game (default 24,000).",
   "seaLevel": 0.0,
-  "beachHeight": 0.018,
+  "beachHeight": 0.011,
   "mountainHeight": 0.4,
   "peakHeight": 0.6,
   "continent": {
@@ -14,13 +14,13 @@
   },
   "relief": {
     "detailWavelength": 900,
-    "mountainWavelength": 7000,
+    "mountainWavelength": 5000,
     "mountainStrength": 0.9
   },
   "climate": {
     "_note": "North is cold, south is hot. Wavelengths in tiles: a region patch is a few minutes of walking.",
-    "moistureWavelength": 4200,
-    "temperatureNoiseWavelength": 6000,
+    "moistureWavelength": 3000,
+    "temperatureNoiseWavelength": 4500,
     "temperatureNoiseAmount": 0.25,
     "heightCooling": 0.55
   },
@@ -33,5 +33,33 @@
   "lakes": {
     "wavelength": 1800,
     "threshold": 0.8
+  },
+  "borders": {
+    "_note": "Ragged edges between regions: climate is read through a small wobble of this many tiles.",
+    "wobble": 90,
+    "wobbleWavelength": 160
+  },
+  "variety": {
+    "_note": "Sub-regions inside the big climate regions (birch and autumn woods, flower fields, heath, badlands, jungle, mushroom wood).",
+    "wavelength": 1100,
+    "threshold": 0.36,
+    "rareWavelength": 700,
+    "rareThreshold": 0.74
+  },
+  "rivers": {
+    "_note": "Winding streams through the lowlands. Width is a fraction of the noise band; walkable at half speed.",
+    "wavelength": 2600,
+    "width": 0.022,
+    "maxHeight": 0.34
+  },
+  "ponds": {
+    "wavelength": 240,
+    "threshold": 0.8,
+    "minMoisture": 0.5
+  },
+  "cover": {
+    "_note": "Groves and clearings: how thick trees and plants are, from 0 to 1.",
+    "wavelength": 140,
+    "broadWavelength": 600
   }
 }
