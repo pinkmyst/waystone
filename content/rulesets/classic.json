@@ -1,0 +1,12 @@
+{
+  "_note": "Classic (deep) world rules. The Family world will be a copy with gentler dials. Times in real seconds.",
+  "id": "classic",
+  "skillGainSpeed": 1,
+  "skillGainBase": 0.55,
+  "totalSkillCap": 700,
+  "rareDropMultiplier": 1,
+  "carryWeight": 300,
+  "regrow": { "tree": 3600, "rock": 5400, "rareTierExtraPerTier": 0.25 },
+  "badLuck": { "stepPerMiss": 0.03, "maxMultiplier": 3 },
+  "richSpots": { "hintSkill": 60, "hintChance": 0.2 }
+}

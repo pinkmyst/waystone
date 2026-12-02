@@ -1,0 +1,18 @@
+{
+  "_note": "Material tiers. skill = minimum skill to obtain it (rare tiers) or to work it well (base tiers). tint = dark, mid, light colours used to recolour one grey sprite per tier.",
+  "materials": [
+    { "id": "oak",       "name": "Oak",       "class": "wood", "tier": 1, "skill": 0,  "weight": 2,   "tint": ["#5a3a1f", "#8b5e34", "#b98a55"] },
+    { "id": "pine",      "name": "Pine",      "class": "wood", "tier": 1, "skill": 0,  "weight": 2,   "tint": ["#5e4a2c", "#8f7445", "#c2a46c"] },
+    { "id": "birch",     "name": "Birch",     "class": "wood", "tier": 2, "skill": 15, "weight": 2,   "tint": ["#9c8f78", "#d8cfb8", "#f3eee0"] },
+    { "id": "cedar",     "name": "Cedar",     "class": "wood", "tier": 3, "skill": 35, "weight": 2,   "tint": ["#6e2f1e", "#a24d2f", "#cf7a4f"] },
+    { "id": "redwood",   "name": "Redwood",   "class": "wood", "tier": 4, "skill": 55, "weight": 2,   "tint": ["#5c1414", "#8e2424", "#c2453a"] },
+    { "id": "ironwood",  "name": "Ironwood",  "class": "wood", "tier": 5, "skill": 70, "weight": 3,   "tint": ["#2a2d33", "#4c525c", "#7d8794"] },
+    { "id": "starwood",  "name": "Starwood",  "class": "wood", "tier": 6, "skill": 85, "weight": 1,   "tint": ["#3b3170", "#7a6fd6", "#d9d2ff"] },
+    { "id": "copper",    "name": "Copper",    "class": "ore",  "tier": 1, "skill": 0,  "weight": 1.5, "tint": ["#6b3316", "#b0602e", "#e39a5e"] },
+    { "id": "iron",      "name": "Iron",      "class": "ore",  "tier": 2, "skill": 25, "weight": 1.5, "tint": ["#3c3a38", "#6d6862", "#a29b92"] },
+    { "id": "silver",    "name": "Silver",    "class": "ore",  "tier": 3, "skill": 45, "weight": 1.5, "tint": ["#6f7780", "#b4bcc6", "#eef2f6"] },
+    { "id": "gold",      "name": "Gold",      "class": "ore",  "tier": 4, "skill": 60, "weight": 2,   "tint": ["#7a5a0e", "#c9981f", "#f5d76a"] },
+    { "id": "moonstone", "name": "Moonstone", "class": "ore",  "tier": 5, "skill": 75, "weight": 1,   "tint": ["#4f6c8c", "#9cc7ee", "#e8f6ff"] },
+    { "id": "obsidian",  "name": "Obsidian",  "class": "ore",  "tier": 6, "skill": 85, "weight": 2,   "tint": ["#120f17", "#2e2638", "#6b5a85"] }
+  ]
+}

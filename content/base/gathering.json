@@ -1,0 +1,41 @@
+{
+  "_note": "What trees and rocks give, per region. base = the common drop. rare = chance per successful harvest before skill, richness, bad-luck and ruleset multipliers; a rare tier only rolls if the skill is at least its material skill. challenge = skill stops rising here once it reaches this value, so higher skill means travelling further out.",
+  "skills": {
+    "lumberjacking": { "name": "Lumberjacking", "verb": "chop", "item": "log" },
+    "mining":        { "name": "Mining",        "verb": "mine", "item": "ore" }
+  },
+  "nodes": {
+    "tree": { "skill": "lumberjacking", "charges": [3, 6],  "swingSeconds": 1.6 },
+    "rock": { "skill": "mining",        "charges": [4, 9],  "swingSeconds": 1.8 }
+  },
+  "tables": {
+    "tree": {
+      "meadow":       { "base": "oak",   "challenge": 40,  "rare": { "birch": 0.06, "cedar": 0.02, "redwood": 0.006, "starwood": 0.001 } },
+      "flower_field": { "base": "oak",   "challenge": 40,  "rare": { "birch": 0.08, "cedar": 0.02, "starwood": 0.0015 } },
+      "heath":        { "base": "oak",   "challenge": 45,  "rare": { "birch": 0.04, "cedar": 0.03, "ironwood": 0.003 } },
+      "savanna":      { "base": "oak",   "challenge": 45,  "rare": { "cedar": 0.04, "redwood": 0.01 } },
+      "forest":       { "base": "oak",   "challenge": 55,  "rare": { "birch": 0.06, "cedar": 0.025, "redwood": 0.008, "ironwood": 0.003, "starwood": 0.001 } },
+      "autumn_wood":  { "base": "oak",   "challenge": 60,  "rare": { "cedar": 0.05, "redwood": 0.015, "starwood": 0.0015 } },
+      "birch_wood":   { "base": "birch", "challenge": 65,  "rare": { "cedar": 0.03, "ironwood": 0.004, "starwood": 0.002 } },
+      "swamp":        { "base": "oak",   "challenge": 65,  "rare": { "cedar": 0.03, "ironwood": 0.01 } },
+      "jungle":       { "base": "oak",   "challenge": 75,  "rare": { "cedar": 0.03, "redwood": 0.03, "ironwood": 0.006 } },
+      "deep_forest":  { "base": "oak",   "challenge": 85,  "rare": { "cedar": 0.03, "redwood": 0.03, "ironwood": 0.008, "starwood": 0.0015 } },
+      "fungal_wood":  { "base": "oak",   "challenge": 100, "rare": { "ironwood": 0.01, "starwood": 0.004 } },
+      "taiga":        { "base": "pine",  "challenge": 60,  "rare": { "cedar": 0.06, "ironwood": 0.005, "starwood": 0.001 } },
+      "tundra":       { "base": "pine",  "challenge": 60,  "rare": { "cedar": 0.05, "ironwood": 0.006 } },
+      "snow":         { "base": "pine",  "challenge": 70,  "rare": { "cedar": 0.04, "ironwood": 0.008, "starwood": 0.002 } },
+      "mountain":     { "base": "pine",  "challenge": 80,  "rare": { "cedar": 0.04, "ironwood": 0.012, "starwood": 0.0015 } }
+    },
+    "rock": {
+      "heath":        { "base": "copper", "challenge": 45,  "rare": { "iron": 0.1, "silver": 0.02 } },
+      "tundra":       { "base": "copper", "challenge": 50,  "rare": { "iron": 0.1, "silver": 0.03 } },
+      "savanna":      { "base": "copper", "challenge": 45,  "rare": { "iron": 0.08, "gold": 0.01 } },
+      "dry_wash":     { "base": "copper", "challenge": 55,  "rare": { "iron": 0.08, "gold": 0.025 } },
+      "desert":       { "base": "copper", "challenge": 65,  "rare": { "iron": 0.08, "gold": 0.04 } },
+      "badlands":     { "base": "copper", "challenge": 70,  "rare": { "iron": 0.12, "silver": 0.02, "gold": 0.03 } },
+      "mountain":     { "base": "copper", "challenge": 85,  "rare": { "iron": 0.12, "silver": 0.03, "gold": 0.012, "moonstone": 0.004 } },
+      "snow":         { "base": "copper", "challenge": 95,  "rare": { "iron": 0.1, "silver": 0.05, "moonstone": 0.008 } },
+      "ash":          { "base": "iron",   "challenge": 100, "rare": { "gold": 0.02, "obsidian": 0.03 } }
+    }
+  }
+}

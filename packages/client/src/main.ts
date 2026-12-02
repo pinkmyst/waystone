@@ -1,11 +1,20 @@
-// Waystone walking test (first slice, step 2). Single-player, no server yet.
+// Waystone client test (first slice + M2 gathering). Single-player, no server yet.
 // Positions are in tiles (world units); the screen only draws them.
 import Phaser from "phaser";
 import worldgen from "../../../content/base/worldgen.json";
 import regionsData from "../../../content/base/regions.json";
 import { createWorld, type RegionId, type WorldGenConfig } from "../../shared/src/world/generator";
 import { findStartTown, placeWaystones, isWalkable, landmarksIn, landmarkInCell, type Landmark } from "../../shared/src/world/layout";
-import { drawChunk } from "./draw-land";
+import { drawChunk, decorOffset } from "./draw-land";
+import materialsData from "../../../content/base/materials.json";
+import gatheringData from "../../../content/base/gathering.json";
+import classicRules from "../../../content/rulesets/classic.json";
+import { loadContent, validateContent, type GatheringData, type Material, type Ruleset } from "../../shared/src/rules/content";
+import { makeRichness } from "../../shared/src/world/richness";
+import type { ResourceNode } from "../../shared/src/world/nodes";
+import type { NodeStage } from "../../shared/src/rules/gather";
+import { Gathering, type Message } from "./gathering";
+import { Panels } from "./panels";
 import { hash2, seedToInt } from "../../shared/src/world/noise";
 
 const TILE = 32;          // pixels per tile
@@ -31,7 +40,15 @@ const start = findStartTown(world);
 const waystones = placeWaystones(world, start, Math.round(SIZE / 14)); // about 6 minutes apart
 const SENSE = 700; // tiles: the compass feels a dormant waystone this close (about 2 minutes)
 
-interface Save { x: number; y: number; fog: string; attuned: number[]; walkedSec: number; found?: string[] }
+// Gathering content and rules (Classic). ?regrow=SECONDS shortens regrowth for testing.
+const ruleset: Ruleset = structuredClone(classicRules as Ruleset);
+if (params.get("regrow")) { const r = Number(params.get("regrow")); ruleset.regrow.tree = r; ruleset.regrow.rock = r; }
+const content = loadContent(materialsData as unknown as { materials: Material[] }, gatheringData as unknown as GatheringData, ruleset);
+const contentProblems = validateContent(content);
+if (contentProblems.length) console.warn("Content problems:", contentProblems);
+const richness = makeRichness(SEED);
+
+interface Save { x: number; y: number; fog: string; attuned: number[]; walkedSec: number; found?: string[]; gather?: ReturnType<Gathering["toSave"]> }
 function loadSave(): Save | null {
   try { const s = localStorage.getItem(SAVE_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
 }
@@ -44,7 +61,7 @@ const toB64 = (u: Uint8Array) => { let s = ""; for (let i = 0; i < u.length; i +
 const fromB64 = (b: string, into: Uint8Array) => { const s = atob(b); for (let i = 0; i < s.length && i < into.length; i++) into[i] = s.charCodeAt(i); };
 
 // ---------- Chunk drawing ----------
-interface ChunkData { key: string; img: Phaser.GameObjects.Image; regions: Uint8Array; lastUsed: number }
+interface ChunkData { key: string; img: Phaser.GameObjects.Image; regions: Uint8Array; lastUsed: number; nodes: ResourceNode[] }
 
 
 // ---------- Explored map: drawn cell by cell as land is revealed ----------
@@ -90,9 +107,19 @@ class WalkScene extends Phaser.Scene {
   mapOpen = false; testSpeed = false;
   wsObjs: Phaser.GameObjects.Container[] = [];
   lastSave = 0;
+  gs!: Gathering; panels!: Panels;
+  drawnStage = new Map<string, NodeStage>();
+  lastClick = { t: 0, x: 0, y: 0 };
+  tapStart: { t: number; x: number; y: number } | null = null;
+  lastSweep = 0; lastPanel = 0;
+  approach = { lastDist: Infinity, since: 0 };
 
   create() {
     const save = loadSave();
+    this.gs = new Gathering(content, SEED, richness, (n) => this.redrawChunkOf(n));
+    this.gs.fromSave(save?.gather);
+    this.panels = new Panels(content, this.gs);
+    (window as any).waystone = this; // handle for scripted tests
     if (save) { this.px = save.x; this.py = save.y; fromB64(save.fog, fog); save.attuned.forEach((i) => this.attuned.add(i)); this.walkedSec = save.walkedSec;
       for (const id of save.found ?? []) { const [cx, cy] = id.split(",").map(Number); const l = landmarkInCell(world, cx, cy, start); if (l) this.found.set(id, l); } }
     this.attuned.add(0); // the starting town's waystone
@@ -114,19 +141,33 @@ class WalkScene extends Phaser.Scene {
     this.keys = this.input.keyboard!.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,SHIFT,M,T,R") as any;
     this.input.keyboard!.on("keydown-M", () => { this.mapZoom = (this.mapZoom + 1) % 4; this.mapOpen = this.mapZoom > 0; });
     this.input.keyboard!.on("keydown-ESC", () => { this.mapZoom = 0; this.mapOpen = false; });
+    this.input.keyboard!.on("keydown-I", () => this.panels.toggle("pack"));
+    this.input.keyboard!.on("keydown-B", () => this.panels.toggle("pack"));
+    this.input.keyboard!.on("keydown-K", () => this.panels.toggle("skills"));
     this.input.keyboard!.on("keydown-T", () => { this.testSpeed = !this.testSpeed; this.showToast(this.testSpeed ? "Test speed ON (x8)" : "Test speed off"); });
     this.input.addPointer(2);
     this.input.on("pointerdown", (p: Phaser.Input.Pointer) => {
       const b = this.buttons.find((b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
       if (b) { b.act(); return; }
       if (this.mapOpen) { this.mapZoom = 0; this.mapOpen = false; return; }
-      if (p.wasTouch) { if (!this.stick) this.stick = { id: p.id, ox: p.x, oy: p.y, x: p.x, y: p.y }; return; }
-      // Mouse, Ultima Online style: right button walks, left button interacts.
+      if (p.wasTouch) { this.tapStart = { t: this.time.now, x: p.x, y: p.y }; if (!this.stick) this.stick = { id: p.id, ox: p.x, oy: p.y, x: p.x, y: p.y }; return; }
+      // Mouse, Ultima Online style: right button walks, left button interacts (click = look, double-click = use).
       if (p.rightButtonDown()) { this.mouseWalk = true; return; }
-      if (p.leftButtonDown()) this.lookAt(p);
+      if (p.leftButtonDown()) {
+        const dbl = this.time.now - this.lastClick.t < 380 && Math.hypot(p.x - this.lastClick.x, p.y - this.lastClick.y) < 8;
+        this.lastClick = { t: dbl ? 0 : this.time.now, x: p.x, y: p.y };
+        if (dbl) this.useAt(p.x, p.y); else this.lookAt(p);
+      }
     });
     this.input.on("pointermove", (p: Phaser.Input.Pointer) => { if (this.stick && p.id === this.stick.id) { this.stick.x = p.x; this.stick.y = p.y; } });
-    const release = (p: Phaser.Input.Pointer) => { if (this.stick && p.id === this.stick.id) this.stick = null; if (!p.rightButtonDown()) this.mouseWalk = false; };
+    const release = (p: Phaser.Input.Pointer) => {
+      if (this.stick && p.id === this.stick.id) {
+        // A quick tap (no drag) on a touch screen uses whatever is under the finger.
+        if (this.tapStart && this.time.now - this.tapStart.t < 250 && Math.hypot(p.x - this.tapStart.x, p.y - this.tapStart.y) < 10) this.useAt(p.x, p.y);
+        this.stick = null; this.tapStart = null;
+      }
+      if (!p.rightButtonDown()) this.mouseWalk = false;
+    };
     this.input.mouse?.disableContextMenu();
     this.game.canvas.addEventListener("mouseleave", () => { this.mouseWalk = false; });
     this.input.on("pointerup", release); this.input.on("pointerupoutside", release);
@@ -179,12 +220,55 @@ class WalkScene extends Phaser.Scene {
     let text: string;
     const wi = waystones.findIndex((w) => Math.hypot(w.x + 0.5 - tx, w.y + 0.2 - ty) < 1.6);
     const lm = landmarksIn(world, tx - 3, ty - 3, tx + 3, ty + 3, start)[0];
-    if (wi < 0 && lm) text = lm.name;
+    const node = wi < 0 ? this.nodeAtScreen(tx, ty) : null;
+    if (node) text = this.gs.describe(node);
+    else if (wi < 0 && lm) text = lm.name;
     else if (wi >= 0) text = this.attuned.has(wi) ? "Waystone (attuned)" : "Dormant waystone: walk up to attune it";
     else if (Math.hypot(start.x - tx, start.y - ty) < 10) text = "Starting Town";
     else if (Math.hypot(this.px - tx, this.py - ty) < 0.8) text = "You";
     else { const r = this.regionAt(tx, ty); text = regionInfo.get(r)!.name + (isWalkable(r) ? "" : " (can't walk here)"); }
     this.look = { x: tx, y: ty, text, until: this.time.now + 2200 };
+  }
+
+  /** The tree or rock drawn nearest a point (tiles), if close enough to count as clicked. */
+  nodeAtScreen(tx: number, ty: number): ResourceNode | null {
+    let best: ResourceNode | null = null, bd = 0.85;
+    for (let cy = Math.floor((ty - 2) / CHUNK); cy <= Math.floor((ty + 2) / CHUNK); cy++)
+      for (let cx = Math.floor((tx - 2) / CHUNK); cx <= Math.floor((tx + 2) / CHUNK); cx++) {
+        for (const n of this.chunks.get(`${cx},${cy}`)?.nodes ?? []) {
+          if (Math.abs(n.x - tx) > 2 || Math.abs(n.y - ty) > 2) continue;
+          const [ox, oy] = decorOffset(seedInt, n.x, n.y);
+          const lift = n.kind === "tree" && this.gs.stage(n) === "full" ? 0.3 : 0; // tree tops sit above the trunk
+          const d = Math.hypot(n.x + 0.5 + ox - tx, n.y + 0.5 + oy - lift - ty);
+          if (d < bd) { bd = d; best = n; }
+        }
+      }
+    return best;
+  }
+
+  /** Double-click (or tap): gather from a tree or rock, walking up to it first if needed. */
+  useAt(sx: number, sy: number) {
+    const wp = this.cameras.main.getWorldPoint(sx, sy);
+    const n = this.nodeAtScreen(wp.x / TILE, wp.y / TILE);
+    if (!n) return;
+    this.gs.start(n, this.time.now);
+    this.approach = { lastDist: Infinity, since: this.time.now };
+  }
+
+  redrawChunkOf(n: ResourceNode) {
+    const cx = Math.floor(n.x / CHUNK), cy = Math.floor(n.y / CHUNK), key = `${cx},${cy}`;
+    const old = this.chunks.get(key); if (!old) return;
+    old.img.destroy(); this.textures.remove(old.key); this.chunks.delete(key);
+    this.buildChunk(cx, cy);
+  }
+
+  buildChunk(cx: number, cy: number) {
+    const key = `${cx},${cy}`;
+    const art = drawChunk(world, seedInt, cx, cy, CHUNK, TILE, REGION_LIST, REGION_RGB, start, (n) => { const st = this.gs.stage(n); this.drawnStage.set(n.id, st); return st; });
+    const tkey = `chunk:${key}:${Math.floor(this.time.now)}`;
+    this.textures.addCanvas(tkey, art.canvas);
+    const img = this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setDepth(0);
+    this.chunks.set(key, { key: tkey, img, regions: art.regions, lastUsed: this.time.now, nodes: art.nodes });
   }
 
   showToast(s: string) { this.toastText = s; this.toastUntil = this.time.now + 2800; }
@@ -216,11 +300,7 @@ class WalkScene extends Phaser.Scene {
       const key = `${cx},${cy}`; const have = this.chunks.get(key);
       if (have) { have.lastUsed = this.time.now; continue; }
       if (built >= 2) continue; // spread work over frames
-      const { canvas, regions } = drawChunk(world, seedInt, cx, cy, CHUNK, TILE, REGION_LIST, REGION_RGB, start);
-      const tkey = `chunk:${key}`;
-      this.textures.addCanvas(tkey, canvas);
-      const img = this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setDepth(0);
-      this.chunks.set(key, { key: tkey, img, regions, lastUsed: this.time.now });
+      this.buildChunk(cx, cy);
       built++;
     }
     const cap = this.touch ? 36 : 80;
@@ -245,6 +325,22 @@ class WalkScene extends Phaser.Scene {
       const dx = wp.x / TILE - this.px, dy = wp.y / TILE - this.py, d = Math.hypot(dx, dy);
       if (d > 0.6) { mx = dx; my = dy; throttle = d > 5 ? 1.8 : 1; } // far cursor = run, near = walk
     }
+    // Gathering: any walking input cancels; otherwise walk up to the node, then swing.
+    const job = this.gs.job;
+    if (job) {
+      if (mx || my) this.gs.stop("You stop working.");
+      else {
+        const tx = job.node.x + 0.5, ty = job.node.y + 0.5, d = Math.hypot(tx - this.px, ty - this.py);
+        if (d > 1.6) {
+          mx = tx - this.px; my = ty - this.py;
+          if (d < this.approach.lastDist - 0.05) this.approach = { lastDist: d, since: this.time.now };
+          else if (this.time.now - this.approach.since > 1500) this.gs.stop("You can't reach that.");
+        } else {
+          this.facing = Math.atan2(ty - this.py, tx - this.px);
+          this.gs.tick(this.time.now);
+        }
+      }
+    } else this.gs.swingAnim = 0;
     if (!this.mapOpen && (mx || my)) {
       const len = Math.hypot(mx, my); mx /= len; my /= len;
       this.facing = Math.atan2(my, mx);
@@ -288,13 +384,21 @@ class WalkScene extends Phaser.Scene {
       }
     });
 
+    // Regrowth: redraw nodes whose stage changed, forget fully regrown ones.
+    if (this.time.now - this.lastSweep > 3000) {
+      this.lastSweep = this.time.now;
+      const byId = new Map<string, ResourceNode>(); for (const c of this.chunks.values()) for (const n of c.nodes) byId.set(n.id, n);
+      this.gs.regrowSweep(this.drawnStage, (id) => byId.get(id));
+    }
+    if (this.time.now - this.lastPanel > 400) { this.lastPanel = this.time.now; this.panels.render(); }
+
     if (this.time.now - this.lastSave > 5000) this.save();
     this.drawHud();
   }
 
   save() {
     this.lastSave = this.time.now;
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ x: this.px, y: this.py, fog: toB64(fog), attuned: [...this.attuned], walkedSec: this.walkedSec, found: [...this.found.keys()] } satisfies Save)); } catch { /* storage full or blocked */ }
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ x: this.px, y: this.py, fog: toB64(fog), attuned: [...this.attuned], walkedSec: this.walkedSec, found: [...this.found.keys()], gather: this.gs.toSave() } satisfies Save)); } catch { /* storage full or blocked */ }
   }
 
   // HUD is a plain 2D canvas laid over the game (compass, minimap, full map, text).
@@ -363,6 +467,27 @@ class WalkScene extends Phaser.Scene {
       g.strokeText(this.look.text, sx, sy - 18); g.fillText(this.look.text, sx, sy - 18);
     }
 
+    // Swing: a small tool arc beside the player while gathering.
+    if (this.gs.job && this.gs.swingAnim > 0 && !this.mapOpen) {
+      const cam = this.cameras.main, sx = (this.px * TILE - cam.worldView.x) * cam.zoom, sy = (this.py * TILE - cam.worldView.y) * cam.zoom;
+      const a = this.facing - 1.2 + this.gs.swingAnim * 2.0, r = 22 * cam.zoom;
+      g.strokeStyle = "#5b3b22"; g.lineWidth = 4 * cam.zoom; g.beginPath(); g.moveTo(sx, sy - 4); g.lineTo(sx + Math.cos(a) * r, sy - 4 + Math.sin(a) * r); g.stroke();
+      g.fillStyle = this.gs.job.node.kind === "tree" ? "#c9ccd2" : "#9aa0a8"; g.beginPath(); g.arc(sx + Math.cos(a) * r, sy - 4 + Math.sin(a) * r, 5 * cam.zoom, 0, 7); g.fill();
+    }
+
+    // Message log (Ultima Online style), bottom left above the status lines.
+    if (!this.mapOpen) {
+      const now = performance.now(), recent = this.gs.messages.filter((m: Message) => now - m.at < 12000).slice(-7);
+      g.font = (this.touch ? "12px" : "14px") + " Segoe UI, sans-serif"; g.textAlign = "left"; g.lineWidth = 4; g.strokeStyle = "#000";
+      const base = H - (this.touch ? 90 : 120);
+      recent.forEach((m: Message, i: number) => {
+        g.globalAlpha = Math.min(1, (12000 - (now - m.at)) / 1500); g.fillStyle = m.colour;
+        const y = base - (recent.length - 1 - i) * (this.touch ? 16 : 19);
+        g.strokeText(m.text, 12, y); g.fillText(m.text, 12, y);
+      });
+      g.globalAlpha = 1;
+    }
+
     // Toast
     if (this.time.now < this.toastUntil) {
       g.globalAlpha = Math.min(1, (this.toastUntil - this.time.now) / 600);
@@ -376,7 +501,7 @@ class WalkScene extends Phaser.Scene {
       `${regionInfo.get(this.lastRegion ?? "meadow")!.name}   ·   danger ring ${ring}`,
       `Town: ${(tdist / WALK / 60).toFixed(1)} min walk   ·   Waystones ${this.attuned.size}/${waystones.length}   ·   Discoveries ${this.found.size}${this.nearWsDist < SENSE ? `   ·   Waystone sensed ~${(this.nearWsDist / WALK / 60).toFixed(1)} min` : ""}`,
       `Walked ${Math.floor(t / 60)}m ${t % 60}s   ·   x ${this.px.toFixed(0)}  y ${this.py.toFixed(0)}${this.testSpeed ? "   ·   TEST SPEED x8" : ""}`,
-      this.touch ? "" : `Right mouse or WASD walk · Left click look · Shift run · M map · T fast · wheel zoom`,
+      this.touch ? "" : `Right mouse or WASD walk · Click look · Double-click tree/rock gather · I backpack · K skills · M map · T fast`,
     ].filter(Boolean);
     g.font = "15px Segoe UI, sans-serif"; g.textAlign = "left"; g.lineWidth = 4; g.strokeStyle = "#000"; g.fillStyle = "#fff";
     if (this.touch) g.font = "12px Segoe UI, sans-serif";
@@ -390,6 +515,8 @@ class WalkScene extends Phaser.Scene {
       const defs: [string, () => void][] = [
         [this.mapOpen ? "Zoom out" : "Map", () => { this.mapZoom = (this.mapZoom + 1) % 4; this.mapOpen = this.mapZoom > 0; }],
         [this.testSpeed ? "Fast ON" : "Fast", () => { this.testSpeed = !this.testSpeed; this.showToast(this.testSpeed ? "Test speed ON (x8)" : "Test speed off"); }],
+        ["Pack", () => this.panels.toggle("pack")],
+        ["Skills", () => this.panels.toggle("skills")],
         ["+", () => cam.setZoom(Math.min(2, cam.zoom * 1.25))],
         ["−", () => cam.setZoom(Math.max(0.35, cam.zoom / 1.25))],
       ];

@@ -2,6 +2,8 @@
 // Will be replaced by a licensed pixel-art pack later; the land data underneath stays the same.
 import type { RegionId, World } from "../../shared/src/world/generator";
 import { isWalkable, landmarksIn, type Landmark } from "../../shared/src/world/layout";
+import { nodeAtTile, type ResourceNode } from "../../shared/src/world/nodes";
+import type { NodeStage } from "../../shared/src/rules/gather";
 import { hash2 } from "../../shared/src/world/noise";
 
 type G = CanvasRenderingContext2D;
@@ -53,32 +55,71 @@ const AUTUMN = ["#d9822b", "#c0502f", "#e0b13a", "#a8642a", "#b8732e"];
 const MEADOW_FLOWERS = ["#f4f1de", "#f2cc8f", "#e07a5f", "#c5a3ff"];
 const FIELD_FLOWERS = ["#f7d046", "#e85d75", "#f4f1de", "#9b7fe0", "#ff9f43", "#5fb0e8"];
 
-/** Plants and rocks for one tile. `d` is local plant cover (0 clearing .. 1 grove). */
+/** Where a tile's plant or node is drawn inside the tile, in tiles (shared with click-picking). */
+export function decorOffset(seedInt: number, tx: number, ty: number): [number, number] {
+  return [(hash2(seedInt ^ 0x0ff5, tx, ty) - 0.5) * 0.4, (hash2(seedInt ^ 0x0ff6, tx, ty) - 0.5) * 0.4];
+}
+
+const TREE_COLOUR: Partial<Record<RegionId, string>> = {
+  forest: "#2f6b2c", deep_forest: "#1c4a22", jungle: "#2a7a3a", swamp: "#3e5a33", meadow: "#3f7d3a", flower_field: "#4e8a34",
+  heath: "#4e6b3a", savanna: "#6b7a2c", fungal_wood: "#2c3a4a",
+};
+const ROCK_COLOUR: Partial<Record<RegionId, string>> = { snow: "#9aa3a8", tundra: "#7d8580", ash: "#2c2626", badlands: "#9a4e34", desert: "#b08a5a", dry_wash: "#a08a6a" };
+const PINES = new Set<RegionId>(["taiga", "tundra", "snow", "mountain"]);
+
+function stump(g: G, x: number, y: number) {
+  shadow(g, x + 2, y + 6, 9, 4); g.fillStyle = "#5b3b22"; g.fillRect(x - 6, y - 2, 12, 8);
+  g.fillStyle = "#c9a06a"; g.beginPath(); g.ellipse(x, y - 2, 6, 3, 0, 0, 7); g.fill();
+  g.strokeStyle = "#8b6b3f"; g.lineWidth = 1; g.beginPath(); g.ellipse(x, y - 2, 3, 1.5, 0, 0, 7); g.stroke();
+}
+function sapling(g: G, x: number, y: number, pineLike: boolean) {
+  g.fillStyle = "#5b3b22"; g.fillRect(x - 1, y - 2, 2, 8);
+  if (pineLike) { g.fillStyle = "#2f5a49"; g.beginPath(); g.moveTo(x, y - 10); g.lineTo(x + 5, y + 2); g.lineTo(x - 5, y + 2); g.fill(); }
+  else { disc(g, x - 3, y - 4, 4, "#5f9e3a"); disc(g, x + 3, y - 5, 4, "#6fae46"); }
+}
+
+/** A gatherable tree or rock in its current stage. */
+export function drawResource(g: G, n: ResourceNode, stage: NodeStage, x: number, y: number) {
+  const v = n.size;
+  if (n.kind === "rock") {
+    const c = ROCK_COLOUR[n.region] ?? "#6f6861";
+    if (stage === "bare") { g.fillStyle = "rgba(0,0,0,0.25)"; g.beginPath(); g.ellipse(x, y + 4, 11, 5, 0, 0, 7); g.fill(); rock(g, x, y + 3, 0.55, c); g.strokeStyle = "rgba(0,0,0,0.45)"; g.lineWidth = 1; g.beginPath(); g.moveTo(x - 4, y - 1); g.lineTo(x + 1, y + 4); g.lineTo(x + 5, y); g.stroke(); return; }
+    rock(g, x, y, 0.8 + v * 0.7, c); return;
+  }
+  const pineLike = PINES.has(n.region);
+  if (stage === "stump") return stump(g, x, y + 4);
+  if (stage === "sapling") return sapling(g, x, y + 4, pineLike);
+  const k = stage === "young" ? 0.55 : 1;
+  if (pineLike) return pine(g, x, y, (0.9 + v * 0.5) * k, n.region !== "taiga" || v < 0.2);
+  if (n.region === "birch_wood") return birch(g, x, y, (0.9 + v * 0.5) * k);
+  if (n.region === "autumn_wood") return roundTree(g, x, y, (11 + v * 12) * k, AUTUMN[Math.floor(v * 1000) % AUTUMN.length]);
+  const big = n.region === "deep_forest" || n.region === "jungle" ? 13 : n.region === "meadow" ? 12 + v * 8 : 11;
+  roundTree(g, x, y, (big + v * 10) * k, TREE_COLOUR[n.region] ?? "#2f6b2c", n.region === "swamp" || n.region === "jungle" ? "#3a2c1e" : "#5b3b22");
+}
+
+/** Plants and small things that are only for looks (no gathering). `roll` is the tile's cosmetic dice. */
 function decorate(g: G, r: RegionId, x: number, y: number, roll: number, d: number) {
-  const grove = 0.12 + 1.7 * d * d; // tree chance multiplier: groves and clearings
+  const grove = 0.12 + 1.7 * d * d;
   switch (r) {
-    case "forest": if (roll < 0.42 * grove) roundTree(g, x, y, 11 + roll * 14, "#2f6b2c"); else if (roll < 0.47 * grove) roundTree(g, x, y, 8, "#3f7d3a"); else if (roll > 0.97) mushroom(g, x, y, 0.5, "#c0392b"); break;
-    case "deep_forest": if (roll < 0.62 * grove) roundTree(g, x, y, 13 + roll * 10, roll < 0.2 ? "#163d1b" : "#1c4a22"); else if (roll > 0.96) mushroom(g, x, y, 0.5, "#c0392b"); break;
-    case "birch_wood": if (roll < 0.55 * grove) birch(g, x, y, 0.9 + roll * 0.5); else if (roll > 0.92) flowers(g, x, y, roll, 3, ["#f4f1de", "#f7d046"]); break;
-    case "autumn_wood": if (roll < 0.45 * grove) roundTree(g, x, y, 11 + roll * 12, AUTUMN[Math.floor(roll * 1000) % AUTUMN.length]); else if (roll > 0.9) { g.fillStyle = AUTUMN[Math.floor(roll * 100) % 5]; g.fillRect(x - 4, y, 4, 2); g.fillRect(x + 3, y + 4, 3, 2); } break;
-    case "fungal_wood": if (roll < 0.25 * grove) mushroom(g, x, y, 1.2 + roll, roll < 0.12 ? "#7b5ea7" : "#3fa7a0"); else if (roll < 0.4 * grove) roundTree(g, x, y, 10, "#2c3a4a"); else if (roll > 0.94) { disc(g, x, y, 2, "#9ff0ff"); disc(g, x + 7, y - 5, 1.5, "#d6a3ff"); } break;
-    case "jungle": if (roll < 0.6 * grove) { roundTree(g, x, y, 14 + roll * 8, roll < 0.25 ? "#1a5c2e" : "#2a7a3a", "#4a3020"); if (roll < 0.1) { g.strokeStyle = "#3e8a3e"; g.lineWidth = 2; g.beginPath(); g.moveTo(x + 8, y - 8); g.lineTo(x + 10, y + 12); g.stroke(); } } else if (roll > 0.9) flowers(g, x, y, roll, 2, ["#ff5d8f", "#ffb703"]); break;
-    case "swamp": if (roll < 0.1 * grove) roundTree(g, x, y, 10, "#3e5a33", "#3a2c1e"); else if (roll < 0.3) { g.strokeStyle = "#6f8a4a"; g.lineWidth = 2; g.beginPath(); for (let f = -1; f <= 1; f++) { g.moveTo(x + f * 4, y + 8); g.lineTo(x + f * 6, y - 8); } g.stroke(); } else if (roll > 0.93) { g.fillStyle = "rgba(40,70,50,0.6)"; g.beginPath(); g.ellipse(x, y, 12, 6, 0, 0, 7); g.fill(); } break;
-    case "taiga": if (roll < 0.48 * grove) pine(g, x, y, 0.9 + roll * 0.5, roll < 0.12); break;
-    case "tundra": if (roll < 0.05 * grove) pine(g, x, y, 0.7, true); else if (roll < 0.09) rock(g, x, y, 0.6, "#7d8580"); else if (roll > 0.9) { g.fillStyle = "#c9d4c4"; g.fillRect(x - 5, y, 10, 3); } break;
-    case "snow": if (roll < 0.03) pine(g, x, y, 0.8, true); else if (roll < 0.07) rock(g, x, y, 0.8, "#9aa3a8"); break;
-    case "mountain": if (roll < 0.14) rock(g, x, y, 0.7 + roll * 3); else if (roll < 0.17 * grove) pine(g, x, y, 0.7, false); break;
-    case "ash": if (roll < 0.1) rock(g, x, y, 0.8, "#2c2626"); else if (roll > 0.97) disc(g, x, y, 2, "#ff7b3a"); break;
-    case "meadow": if (roll < 0.035 * grove * grove) roundTree(g, x, y, 12 + roll * 60, "#3f7d3a"); else if (roll < 0.08) disc(g, x, y, 6 + roll * 20, "#4e8a34"); else if (roll < 0.15 + 0.1 * (1 - d)) flowers(g, x, y, roll, 3, MEADOW_FLOWERS); break;
-    case "flower_field": if (roll < 0.55) flowers(g, x, y, roll, 6, FIELD_FLOWERS); else if (roll < 0.57) roundTree(g, x, y, 10, "#4e8a34"); break;
-    case "heath": if (roll < 0.3) { disc(g, x, y, 5 + roll * 10, "#6e5a6a"); flowers(g, x, y, roll, 3, ["#c77dba", "#e0a3d6"]); } else if (roll > 0.96) rock(g, x, y, 0.7); break;
-    case "savanna": if (roll < 0.018 * grove) roundTree(g, x, y, 13, "#6b7a2c", "#4a3a22"); else if (roll < 0.07) disc(g, x, y, 6, "#8a8a3c"); else if (roll > 0.85) { g.strokeStyle = "#b39c4a"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, y + 5); g.lineTo(x - 3, y - 5); g.moveTo(x, y + 5); g.lineTo(x + 3, y - 5); g.stroke(); } break;
-    case "desert": if (roll < 0.012) { g.fillStyle = "#4f7d3a"; g.fillRect(x - 3, y - 14, 6, 22); g.fillRect(x - 10, y - 6, 7, 4); g.fillRect(x - 10, y - 12, 4, 8); g.fillRect(x + 3, y - 2, 7, 4); g.fillRect(x + 6, y - 8, 4, 8); } else if (roll < 0.022) rock(g, x, y, 0.7, "#b08a5a"); else if (roll > 0.9) { g.strokeStyle = "rgba(160,120,60,0.35)"; g.lineWidth = 2; g.beginPath(); g.arc(x, y + 12, 14, 3.6, 5.8); g.stroke(); } break;
-    case "badlands": if (roll < 0.04) hoodoo(g, x, y, 0.7 + roll * 6); else if (roll < 0.12) rock(g, x, y, 0.8, "#9a4e34"); break;
+    case "forest": if (roll > 0.97) mushroom(g, x, y, 0.5, "#c0392b"); else if (roll < 0.06) disc(g, x, y, 5, "#3b6e30"); break;
+    case "deep_forest": if (roll > 0.96) mushroom(g, x, y, 0.5, "#c0392b"); else if (roll < 0.05) disc(g, x, y, 5, "#2a5a2a"); break;
+    case "birch_wood": if (roll > 0.92) flowers(g, x, y, roll, 3, ["#f4f1de", "#f7d046"]); break;
+    case "autumn_wood": if (roll > 0.88) { g.fillStyle = AUTUMN[Math.floor(roll * 100) % 5]; g.fillRect(x - 4, y, 4, 2); g.fillRect(x + 3, y + 4, 3, 2); } break;
+    case "fungal_wood": if (roll < 0.2 * grove) mushroom(g, x, y, 1.2 + roll, roll < 0.1 ? "#7b5ea7" : "#3fa7a0"); else if (roll > 0.94) { disc(g, x, y, 2, "#9ff0ff"); disc(g, x + 7, y - 5, 1.5, "#d6a3ff"); } break;
+    case "jungle": if (roll > 0.9) flowers(g, x, y, roll, 2, ["#ff5d8f", "#ffb703"]); else if (roll < 0.08) { g.strokeStyle = "#3e8a3e"; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 6, y + 6); g.quadraticCurveTo(x, y - 8, x + 6, y + 6); g.stroke(); } break;
+    case "swamp": if (roll < 0.25) { g.strokeStyle = "#6f8a4a"; g.lineWidth = 2; g.beginPath(); for (let f = -1; f <= 1; f++) { g.moveTo(x + f * 4, y + 8); g.lineTo(x + f * 6, y - 8); } g.stroke(); } else if (roll > 0.93) { g.fillStyle = "rgba(40,70,50,0.6)"; g.beginPath(); g.ellipse(x, y, 12, 6, 0, 0, 7); g.fill(); } break;
+    case "tundra": if (roll > 0.9) { g.fillStyle = "#c9d4c4"; g.fillRect(x - 5, y, 10, 3); } break;
+    case "meadow": if (roll < 0.05) disc(g, x, y, 6 + roll * 60, "#4e8a34"); else if (roll < 0.12 + 0.1 * (1 - d)) flowers(g, x, y, roll, 3, MEADOW_FLOWERS); break;
+    case "flower_field": if (roll < 0.55) flowers(g, x, y, roll, 6, FIELD_FLOWERS); break;
+    case "heath": if (roll < 0.3) { disc(g, x, y, 5 + roll * 10, "#6e5a6a"); flowers(g, x, y, roll, 3, ["#c77dba", "#e0a3d6"]); } break;
+    case "savanna": if (roll < 0.05) disc(g, x, y, 6, "#8a8a3c"); else if (roll > 0.85) { g.strokeStyle = "#b39c4a"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, y + 5); g.lineTo(x - 3, y - 5); g.moveTo(x, y + 5); g.lineTo(x + 3, y - 5); g.stroke(); } break;
+    case "desert": if (roll < 0.012) { g.fillStyle = "#4f7d3a"; g.fillRect(x - 3, y - 14, 6, 22); g.fillRect(x - 10, y - 6, 7, 4); g.fillRect(x - 10, y - 12, 4, 8); g.fillRect(x + 3, y - 2, 7, 4); g.fillRect(x + 6, y - 8, 4, 8); } else if (roll > 0.9) { g.strokeStyle = "rgba(160,120,60,0.35)"; g.lineWidth = 2; g.beginPath(); g.arc(x, y + 12, 14, 3.6, 5.8); g.stroke(); } break;
+    case "badlands": if (roll < 0.03) hoodoo(g, x, y, 0.7 + roll * 8); break;
     case "dry_wash": if (roll < 0.3) { g.fillStyle = "#a99070"; g.fillRect(x - 6, y, 3, 3); g.fillRect(x + 4, y - 4, 2, 2); g.fillRect(x, y + 6, 3, 2); } break;
     case "beach": if (roll < 0.02) { g.fillStyle = "#f4f1de"; g.fillRect(x, y, 4, 3); } else if (roll < 0.03) { g.fillStyle = "#8b6b4a"; g.fillRect(x - 10, y, 20, 3); } break;
     case "stream": if (roll < 0.15) { g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 2; g.beginPath(); g.arc(x, y + 4, 6, 3.6, 5.8); g.stroke(); } break;
     case "sea": case "lake": if (roll < 0.03) { g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 2; g.beginPath(); g.arc(x, y + 6, 8, 3.6, 5.8); g.stroke(); } break;
+    case "ash": if (roll > 0.97) disc(g, x, y, 2, "#ff7b3a"); break;
     case "lava": if (roll < 0.2) { g.fillStyle = "#ffd166"; g.fillRect(x - 3, y - 3, 6, 6); } break;
   }
 }
@@ -153,10 +194,10 @@ export function drawLandmark(g: G, l: Landmark, x: number, y: number, v: number)
   }
 }
 
-export interface ChunkArt { canvas: HTMLCanvasElement; regions: Uint8Array; landmarks: Landmark[] }
+export interface ChunkArt { canvas: HTMLCanvasElement; regions: Uint8Array; landmarks: Landmark[]; nodes: ResourceNode[] }
 
 export function drawChunk(world: World, seedInt: number, cx: number, cy: number, CHUNK: number, TILE: number,
-  regionList: RegionId[], regionRgb: Map<RegionId, number[]>, start: { x: number; y: number }): ChunkArt {
+  regionList: RegionId[], regionRgb: Map<RegionId, number[]>, start: { x: number; y: number }, stageOf: (n: ResourceNode) => NodeStage): ChunkArt {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = CHUNK * TILE;
   const g = canvas.getContext("2d")!;
@@ -167,6 +208,8 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
   const lms = landmarksIn(world, x0 - 5, y0 - 5, x0 + CHUNK + 5, y0 + CHUNK + 5, start);
   const nearLandmark = (tx: number, ty: number) => lms.some((l) => Math.abs(l.x - tx) < 3.5 && Math.abs(l.y - ty) < 3);
   const decor: [number, number, RegionId, number, number][] = [];
+  const nodes: ResourceNode[] = [];
+  const nearTown = (tx: number, ty: number) => Math.abs(tx - start.x) < 12 && Math.abs(ty - start.y) < 12;
   for (let j = 0; j < CHUNK; j++) {
     for (let i = 0; i < CHUNK; i++) {
       const tx = x0 + i, ty = y0 + j;
@@ -189,14 +232,20 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
         g.fillStyle = `rgb(${cr * k | 0},${cg * k | 0},${cb * k | 0})`;
         g.fillRect(i * TILE + qx * Q, j * TILE + qy * Q, Q, Q);
       }
-      if (!nearLandmark(tx, ty)) decor.push([i, j, r, hash2(seedInt ^ 0x5eed, tx, ty), d]);
+      if (nearLandmark(tx, ty)) continue;
+      const n = nearTown(tx, ty) ? null : nodeAtTile(world, tx, ty, r, d);
+      if (n) nodes.push(n); else decor.push([i, j, r, hash2(seedInt ^ 0xc05e, tx, ty), d]);
     }
   }
+  // Small cosmetics first, then trees and rocks row by row so lower ones overlap higher ones.
   for (const [i, j, r, roll, d] of decor) {
-    const px = i * TILE + TILE / 2 + (hash2(seedInt, x0 + i, y0 + j * 3) - 0.5) * 14;
-    const py = j * TILE + TILE / 2 + (hash2(seedInt, y0 + j, x0 + i * 3) - 0.5) * 14;
-    decorate(g, r, px, py, roll, d);
+    const [ox, oy] = decorOffset(seedInt, x0 + i, y0 + j);
+    decorate(g, r, (i + 0.5 + ox) * TILE, (j + 0.5 + oy) * TILE, roll, d);
+  }
+  for (const n of nodes) {
+    const [ox, oy] = decorOffset(seedInt, n.x, n.y);
+    drawResource(g, n, stageOf(n), (n.x - x0 + 0.5 + ox) * TILE, (n.y - y0 + 0.5 + oy) * TILE);
   }
   for (const l of lms) drawLandmark(g, l, (l.x - x0 + 0.5) * TILE, (l.y - y0 + 0.5) * TILE, hash2(seedInt, l.x, l.y));
-  return { canvas, regions: reg, landmarks: lms };
+  return { canvas, regions: reg, landmarks: lms, nodes };
 }
