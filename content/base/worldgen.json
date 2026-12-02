@@ -1,0 +1,37 @@
+{
+  "_note": "Tunable numbers for the continent generator. Distances are in tiles (5 tiles = 1 second of walking).",
+  "seaLevel": 0.0,
+  "beachHeight": 0.018,
+  "mountainHeight": 0.4,
+  "peakHeight": 0.6,
+  "continent": {
+    "_note": "Shape noise is in fractions of the world size, so any size gives one big continent.",
+    "radius": 0.34,
+    "coastNoiseScale": 1.8,
+    "coastNoiseAmount": 0.42,
+    "warpScale": 1.2,
+    "warpAmount": 0.2
+  },
+  "relief": {
+    "detailWavelength": 900,
+    "mountainWavelength": 7000,
+    "mountainStrength": 0.9
+  },
+  "climate": {
+    "_note": "North is cold, south is hot. Wavelengths in tiles: a region patch is a few minutes of walking.",
+    "moistureWavelength": 4200,
+    "temperatureNoiseWavelength": 6000,
+    "temperatureNoiseAmount": 0.25,
+    "heightCooling": 0.55
+  },
+  "volcanoIsle": {
+    "_note": "Hand-placed landmark, reached by boat. Offset is a fraction of the world size from the centre.",
+    "offsetX": 0.36,
+    "offsetY": 0.3,
+    "radius": 0.035
+  },
+  "lakes": {
+    "wavelength": 1800,
+    "threshold": 0.8
+  }
+}

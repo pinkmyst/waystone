@@ -1,0 +1,24 @@
+{
+  "name": "waystone",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Waystone: a persistent 2D world RPG for the family (Ultima Online in spirit, original content).",
+  "type": "module",
+  "scripts": {
+    "test": "tsx --test packages/shared/test/*.test.ts",
+    "build": "node tools/build-client.mjs",
+    "map": "tsx tools/render-map.ts --seed waystone --size 36000 --px 2048 --out out/map-waystone && python tools/annotate-map.py out/map-waystone",
+    "typecheck": "tsc --noEmit --strict --target es2022 --moduleResolution bundler --module esnext --resolveJsonModule --skipLibCheck packages/client/src/main.ts"
+  },
+  "dependencies": {
+    "phaser": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/pngjs": "6.0.5",
+    "esbuild": "0.28.2",
+    "pngjs": "7.0.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}
