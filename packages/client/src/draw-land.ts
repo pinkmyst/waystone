@@ -4,7 +4,7 @@ import type { RegionId, World } from "../../shared/src/world/generator";
 import { isWalkable, landmarksIn, type Landmark } from "../../shared/src/world/layout";
 import { nodeAtTile, type ResourceNode } from "../../shared/src/world/nodes";
 import type { NodeStage } from "../../shared/src/rules/gather";
-import { hash2 } from "../../shared/src/world/noise";
+import { hash2, makeSimplex } from "../../shared/src/world/noise";
 import { ART, blit, tileAt, pickFrame, blob, artGround, WOODS, MEADOWS, ART_WATER, ANY_WATER, townRoad, treeFrame, TREE_FOOT } from "./art";
 
 type G = CanvasRenderingContext2D;
@@ -197,7 +197,7 @@ export function drawLandmark(g: G, l: Landmark, x: number, y: number, v: number)
 
 /** A sprite that stands up out of the ground (drawn by the scene, depth-sorted by its foot). World pixels. */
 export interface Tall { frame: string; x: number; y: number; scale: number; foot: number }
-export interface ChunkArt { canvas: HTMLCanvasElement; regions: Uint8Array; landmarks: Landmark[]; nodes: ResourceNode[]; tall: Tall[] }
+export interface ChunkArt { canvas: HTMLCanvasElement; regions: Uint8Array; landmarks: Landmark[]; nodes: ResourceNode[]; tall: Tall[]; water: number[] }
 
 /** Trees in these regions keep the placeholder look for now (pines, giant mushrooms). */
 const PLACEHOLDER_TREES = new Set<RegionId>(["taiga", "tundra", "snow", "mountain", "fungal_wood"]);
@@ -221,7 +221,7 @@ function drawResourceArt(g: G, n: ResourceNode, stage: NodeStage, x: number, y: 
   if (stage === "stump") { blit(g, pickFrame("stump", v)!, x, y + 8, 0.7); return true; }
   if (stage === "sapling") { blit(g, pickFrame("sprout", v)!, x, y + 6, 1.6); return true; }
   const scale = stage === "young" ? 0.55 : 0.92 + v * 0.16;
-  softShadow(g, x + 14 * scale, y + 6 * scale, 46 * scale, 16 * scale, 0.32);
+  softShadow(g, x + 6 * scale, y + 4 * scale, 30 * scale, 11 * scale, 0.28);
   tall.push({ frame: treeFrame(n.region, v), x: wx, y: wy, scale, foot: TREE_FOOT });
   return true;
 }
@@ -319,5 +319,51 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
     if (!(ART && drawResourceArt(g, n, stageOf(n), x, y, x + x0 * TILE, y + y0 * TILE, tall))) drawResource(g, n, stageOf(n), x, y);
   }
   for (const l of lms) drawLandmark(g, l, (l.x - x0 + 0.5) * TILE, (l.y - y0 + 0.5) * TILE, hash2(seedInt, l.x, l.y));
-  return { canvas, regions: reg, landmarks: lms, nodes, tall };
+  const water: number[] = [];
+  if (ART) {
+    bakeCanopy(g, world, seedInt, x0, y0, CHUNK, TILE);
+    for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) if (ART_WATER.has(regionList[reg[j * CHUNK + i]])) water.push(i, j);
+  }
+  return { canvas, regions: reg, landmarks: lms, nodes, tall, water };
+}
+
+// ---------- Baked light (Stage 2): cooler shade under the woods with dappled sunlight breaking through ----------
+let dappleNoise: ((x: number, y: number) => number) | null = null;
+function bakeCanopy(g: G, world: World, seedInt: number, x0: number, y0: number, CHUNK: number, TILE: number) {
+  const PAD = 4, N = CHUNK + PAD * 2;
+  let m = new Float32Array(N * N), any = false;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) if (WOODS.has(world.sample(x0 + i - PAD, y0 + j - PAD).region)) { m[j * N + i] = 1; any = true; }
+  if (!any) return;
+  // Two box-blur passes (radius 2 tiles) so the shade fades in over a few tiles at the wood's edge.
+  for (let pass = 0; pass < 2; pass++) {
+    const t = new Float32Array(N * N);
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { let a = 0, c = 0; for (let k = -2; k <= 2; k++) { const ii = i + k; if (ii >= 0 && ii < N) { a += m[j * N + ii]; c++; } } t[j * N + i] = a / c; }
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { let a = 0, c = 0; for (let k = -2; k <= 2; k++) { const jj = j + k; if (jj >= 0 && jj < N) { a += t[jj * N + i]; c++; } } m[j * N + i] = a / c; }
+  }
+  // Shade: multiply by (1 - 0.18·canopy·[1, 0.9, 0.7]), drawn from a tile-sized map scaled up smoothly.
+  const sc = document.createElement("canvas"); sc.width = sc.height = N;
+  const sg = sc.getContext("2d")!; const sd = sg.createImageData(N, N);
+  for (let k = 0; k < N * N; k++) { const c = m[k]; sd.data[k * 4] = 255 * (1 - 0.18 * c); sd.data[k * 4 + 1] = 255 * (1 - 0.162 * c); sd.data[k * 4 + 2] = 255 * (1 - 0.126 * c); sd.data[k * 4 + 3] = 255; }
+  sg.putImageData(sd, 0, 0);
+  g.save(); g.imageSmoothingEnabled = true; g.globalCompositeOperation = "multiply";
+  g.drawImage(sc, -(PAD - 0.5) * TILE, -(PAD - 0.5) * TILE, N * TILE, N * TILE);
+  // Dappled light: soft spots of warm sun (screen-added), only where the canopy is.
+  dappleNoise ??= makeSimplex(seedInt ^ 0xda991e);
+  const F = 4, D = (CHUNK * TILE) / F, dc = document.createElement("canvas"); dc.width = dc.height = D;
+  const dg = dc.getContext("2d")!; const dd = dg.createImageData(D, D);
+  const canopyAt = (tx: number, ty: number) => { // bilinear in the tile map (tile centres)
+    const fx = tx + PAD - 0.5, fy = ty + PAD - 0.5, ix = Math.max(0, Math.min(N - 2, Math.floor(fx))), iy = Math.max(0, Math.min(N - 2, Math.floor(fy)));
+    const ux = fx - ix, uy = fy - iy;
+    return (m[iy * N + ix] * (1 - ux) + m[iy * N + ix + 1] * ux) * (1 - uy) + (m[(iy + 1) * N + ix] * (1 - ux) + m[(iy + 1) * N + ix + 1] * ux) * uy;
+  };
+  for (let j = 0; j < D; j++) for (let i = 0; i < D; i++) {
+    const wx = x0 * TILE + i * F, wy = y0 * TILE + j * F;
+    const c = canopyAt((i * F) / TILE, (j * F) / TILE); if (c < 0.05) continue;
+    const n = (dappleNoise(wx / 52, wy / 52) * 0.5 + 0.5) * 0.7 + (dappleNoise(wx / 19 + 31, wy / 19) * 0.5 + 0.5) * 0.3;
+    const v = Math.max(0, Math.min(1, (n - 0.58) * 6)) * c; if (v <= 0) continue;
+    const o = (j * D + i) * 4; dd.data[o] = 41 * v; dd.data[o + 1] = 33 * v; dd.data[o + 2] = 13 * v; dd.data[o + 3] = 255;
+  }
+  dg.putImageData(dd, 0, 0);
+  g.globalCompositeOperation = "lighter"; g.drawImage(dc, 0, 0, CHUNK * TILE, CHUNK * TILE);
+  g.restore();
 }

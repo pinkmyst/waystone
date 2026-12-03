@@ -1,6 +1,6 @@
 {
   "name": "waystone",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Waystone: a persistent 2D world RPG for the family (Ultima Online in spirit, original content).",
   "type": "module",
