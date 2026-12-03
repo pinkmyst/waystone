@@ -5,6 +5,7 @@ import { isWalkable, landmarksIn, type Landmark } from "../../shared/src/world/l
 import { nodeAtTile, type ResourceNode } from "../../shared/src/world/nodes";
 import type { NodeStage } from "../../shared/src/rules/gather";
 import { hash2 } from "../../shared/src/world/noise";
+import { ART, blit, tileAt, pickFrame, blob, artGround, WOODS, MEADOWS, ART_WATER, ANY_WATER, townRoad, treeFrame, TREE_FOOT } from "./art";
 
 type G = CanvasRenderingContext2D;
 
@@ -194,13 +195,59 @@ export function drawLandmark(g: G, l: Landmark, x: number, y: number, v: number)
   }
 }
 
-export interface ChunkArt { canvas: HTMLCanvasElement; regions: Uint8Array; landmarks: Landmark[]; nodes: ResourceNode[] }
+/** A sprite that stands up out of the ground (drawn by the scene, depth-sorted by its foot). World pixels. */
+export interface Tall { frame: string; x: number; y: number; scale: number; foot: number }
+export interface ChunkArt { canvas: HTMLCanvasElement; regions: Uint8Array; landmarks: Landmark[]; nodes: ResourceNode[]; tall: Tall[] }
+
+/** Trees in these regions keep the placeholder look for now (pines, giant mushrooms). */
+const PLACEHOLDER_TREES = new Set<RegionId>(["taiga", "tundra", "snow", "mountain", "fungal_wood"]);
+
+function softShadow(g: G, x: number, y: number, rx: number, ry: number, a: number) {
+  g.save(); g.translate(x, y); g.scale(1, ry / rx);
+  const gr = g.createRadialGradient(0, 0, 0, 0, 0, rx); gr.addColorStop(0, `rgba(20,30,50,${a})`); gr.addColorStop(1, "rgba(20,30,50,0)");
+  g.fillStyle = gr; g.beginPath(); g.arc(0, 0, rx, 0, 7); g.fill(); g.restore();
+}
+
+/** Szadi version of a tree or rock. Trees in full/young stage come back as a Tall sprite; the rest is drawn into the ground. */
+function drawResourceArt(g: G, n: ResourceNode, stage: NodeStage, x: number, y: number, wx: number, wy: number, tall: Tall[]): boolean {
+  const v = n.size;
+  if (n.kind === "rock") {
+    const f = pickFrame("rock", v)!;
+    softShadow(g, x + 4, y + 4, 18, 7, 0.3);
+    blit(g, f, x, y + 6, stage === "bare" ? 0.5 : 0.62 + v * 0.3, 0, stage === "bare" ? 0.8 : 1);
+    return true;
+  }
+  if (PLACEHOLDER_TREES.has(n.region)) return false;
+  if (stage === "stump") { blit(g, pickFrame("stump", v)!, x, y + 8, 0.7); return true; }
+  if (stage === "sapling") { blit(g, pickFrame("sprout", v)!, x, y + 6, 1.6); return true; }
+  const scale = stage === "young" ? 0.55 : 0.92 + v * 0.16;
+  softShadow(g, x + 14 * scale, y + 6 * scale, 46 * scale, 16 * scale, 0.32);
+  tall.push({ frame: treeFrame(n.region, v), x: wx, y: wy, scale, foot: TREE_FOOT });
+  return true;
+}
+
+/** Cosmetic Szadi props for the art regions. */
+function decorateArt(g: G, r: RegionId, x: number, y: number, roll: number): boolean {
+  if (ART_WATER.has(r)) return true;
+  const k = (roll * 997) % 1;
+  if (WOODS.has(r)) {
+    if (roll < 0.1) blit(g, pickFrame("bush", k)!, x, y + 8, 0.8);
+    else if (roll < 0.3) blit(g, pickFrame("sprout", k)!, x, y + 6);
+  } else if (MEADOWS.has(r)) {
+    const fl = r === "flower_field" ? 0.55 : 0.2;
+    if (roll < fl) blit(g, pickFrame("flower", k)!, x, y + 6);
+    else if (roll < fl + 0.025) blit(g, pickFrame("flower_bush", k)!, x, y + 8, 0.8);
+    else if (roll < fl + 0.06) blit(g, pickFrame("bush", k)!, x, y + 8, 0.7);
+  } else return false;
+  return true;
+}
 
 export function drawChunk(world: World, seedInt: number, cx: number, cy: number, CHUNK: number, TILE: number,
   regionList: RegionId[], regionRgb: Map<RegionId, number[]>, start: { x: number; y: number }, stageOf: (n: ResourceNode) => NodeStage): ChunkArt {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = CHUNK * TILE;
   const g = canvas.getContext("2d")!;
+  g.imageSmoothingEnabled = false;
   const x0 = cx * CHUNK, y0 = cy * CHUNK;
   const H = new Float32Array((CHUNK + 2) * (CHUNK + 2));
   for (let j = 0; j < CHUNK + 2; j++) for (let i = 0; i < CHUNK + 2; i++) H[j * (CHUNK + 2) + i] = world.height(x0 + i - 1, y0 + j - 1);
@@ -208,6 +255,12 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
   const lms = landmarksIn(world, x0 - 5, y0 - 5, x0 + CHUNK + 5, y0 + CHUNK + 5, start);
   const nearLandmark = (tx: number, ty: number) => lms.some((l) => Math.abs(l.x - tx) < 3.5 && Math.abs(l.y - ty) < 3);
   const decor: [number, number, RegionId, number, number][] = [];
+  const tall: Tall[] = [];
+  const P = CHUNK + 2, preg: RegionId[] = new Array(P * P);
+  if (ART) for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) preg[j * P + i] = world.sample(x0 + i - 1, y0 + j - 1).region;
+  const regAt = (i: number, j: number) => preg[(j + 1) * P + (i + 1)];
+  const road = (i: number, j: number) => townRoad(x0 + i - start.x, y0 + j - start.y);
+  const roll = (salt: number, tx: number, ty: number) => hash2(seedInt ^ salt, tx, ty);
   const nodes: ResourceNode[] = [];
   const nearTown = (tx: number, ty: number) => Math.abs(tx - start.x) < 12 && Math.abs(ty - start.y) < 12;
   for (let j = 0; j < CHUNK; j++) {
@@ -232,6 +285,22 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
         g.fillStyle = `rgb(${cr * k | 0},${cg * k | 0},${cb * k | 0})`;
         g.fillRect(i * TILE + qx * Q, j * TILE + qy * Q, Q, Q);
       }
+      if (ART && artGround(r)) {
+        const px = i * TILE, py = j * TILE;
+        tileAt(g, pickFrame("forest_floor", roll(0xf100, tx, ty))!, px, py);
+        if (MEADOWS.has(r)) {
+          const key = blob((a, b) => MEADOWS.has(regAt(i + a, j + b)));
+          tileAt(g, key === "1111" ? pickFrame("meadow_fill", roll(0xf101, tx, ty))! : `meadow_over:${key}#0`, px, py);
+        } else if (ART_WATER.has(r)) {
+          const key = blob((a, b) => ANY_WATER.has(regAt(i + a, j + b)));
+          const edge = ART!.groups[`water_edge:${key}`];
+          tileAt(g, edge ? edge[Math.floor(roll(0xf102, tx, ty) * edge.length)] : pickFrame("water_fill", roll(0xf103, tx, ty))!, px, py);
+        }
+      }
+      if (ART && road(i, j)) {
+        const key = blob((a, b) => road(i + a, j + b));
+        tileAt(g, key === "1111" ? pickFrame("dirt_fill", roll(0xf104, tx, ty))! : `dirt_over:${key}#0`, i * TILE, j * TILE);
+      }
       if (nearLandmark(tx, ty)) continue;
       const n = nearTown(tx, ty) ? null : nodeAtTile(world, tx, ty, r, d);
       if (n) nodes.push(n); else decor.push([i, j, r, hash2(seedInt ^ 0xc05e, tx, ty), d]);
@@ -240,12 +309,15 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
   // Small cosmetics first, then trees and rocks row by row so lower ones overlap higher ones.
   for (const [i, j, r, roll, d] of decor) {
     const [ox, oy] = decorOffset(seedInt, x0 + i, y0 + j);
-    decorate(g, r, (i + 0.5 + ox) * TILE, (j + 0.5 + oy) * TILE, roll, d);
+    const x = (i + 0.5 + ox) * TILE, y = (j + 0.5 + oy) * TILE;
+    if (ART && road(i, j)) continue;
+    if (!(ART && decorateArt(g, r, x, y, roll))) decorate(g, r, x, y, roll, d);
   }
   for (const n of nodes) {
     const [ox, oy] = decorOffset(seedInt, n.x, n.y);
-    drawResource(g, n, stageOf(n), (n.x - x0 + 0.5 + ox) * TILE, (n.y - y0 + 0.5 + oy) * TILE);
+    const x = (n.x - x0 + 0.5 + ox) * TILE, y = (n.y - y0 + 0.5 + oy) * TILE;
+    if (!(ART && drawResourceArt(g, n, stageOf(n), x, y, x + x0 * TILE, y + y0 * TILE, tall))) drawResource(g, n, stageOf(n), x, y);
   }
   for (const l of lms) drawLandmark(g, l, (l.x - x0 + 0.5) * TILE, (l.y - y0 + 0.5) * TILE, hash2(seedInt, l.x, l.y));
-  return { canvas, regions: reg, landmarks: lms, nodes };
+  return { canvas, regions: reg, landmarks: lms, nodes, tall };
 }

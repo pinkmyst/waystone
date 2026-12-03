@@ -7,7 +7,8 @@ import { landmarksIn } from "./layout.js";
 export type NodeKind = "tree" | "rock";
 export interface ResourceNode { id: string; kind: NodeKind; x: number; y: number; region: RegionId; size: number }
 
-/** Chance per tile that a tree grows here, before the groves-and-clearings multiplier. */
+const TREE_CELL = 3;
+/** Base tree chance per tile (density = this × grove × 0.5, capped at 0.9 per 3×3 cell), before the groves-and-clearings multiplier. */
 const TREE_P: Partial<Record<RegionId, number>> = {
   forest: 0.45, deep_forest: 0.6, birch_wood: 0.5, autumn_wood: 0.45, fungal_wood: 0.18, jungle: 0.55, swamp: 0.1,
   taiga: 0.45, tundra: 0.05, snow: 0.03, mountain: 0.06, meadow: 0.035, savanna: 0.018, flower_field: 0.015, heath: 0.01,
@@ -27,13 +28,20 @@ export function nodeAtTile(world: World, x: number, y: number, region?: RegionId
   const tp = TREE_P[r], rp = ROCK_P[r];
   if (!tp && !rp) return null;
   const roll = nodeRoll(s, x, y);
-  let p = 0;
   if (tp) {
-    const d = cover ?? world.cover(x, y);
-    const grove = 0.12 + 1.7 * d * d;
-    p = tp * (r === "meadow" || r === "savanna" ? grove * grove : grove);
-    if (roll < p) return { id: `${x},${y}`, kind: "tree", x, y, region: r, size: hash2(s ^ 0x512e, x, y) };
+    // Trees live on a 3×3 cell grid: at most one per cell, on a jittered tile inside its top-left 2×2,
+    // so big trees stand at least 2 tiles apart (about one per 3–4 tiles in a full grove).
+    const gx = Math.floor(x / TREE_CELL), gy = Math.floor(y / TREE_CELL);
+    const ox = Math.floor(hash2(s ^ 0x7ce1, gx, gy) * 2), oy = Math.floor(hash2(s ^ 0x7ce2, gx, gy) * 2);
+    if (x === gx * TREE_CELL + ox && y === gy * TREE_CELL + oy) {
+      const d = cover ?? world.cover(x, y);
+      const grove = 0.12 + 1.7 * d * d;
+      const p = Math.min(0.9, tp * (r === "meadow" || r === "savanna" ? grove * grove : grove) * TREE_CELL * TREE_CELL * 0.5);
+      if (hash2(s ^ 0x7ce3, gx, gy) < p) return { id: `${x},${y}`, kind: "tree", x, y, region: r, size: hash2(s ^ 0x512e, x, y) };
+      return null; // a tree's spot stays clear of rocks
+    }
   }
+  const p = 0;
   if (rp && roll >= p && roll < p + rp) return { id: `${x},${y}`, kind: "rock", x, y, region: r, size: hash2(s ^ 0x512e, x, y) };
   return null;
 }

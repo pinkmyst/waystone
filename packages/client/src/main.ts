@@ -6,6 +6,7 @@ import regionsData from "../../../content/base/regions.json";
 import { createWorld, type RegionId, type WorldGenConfig } from "../../shared/src/world/generator";
 import { findStartTown, placeWaystones, isWalkable, landmarksIn, landmarkInCell, type Landmark } from "../../shared/src/world/layout";
 import { drawChunk, decorOffset } from "./draw-land";
+import { ART, loadArt, TOWN_HOUSES } from "./art";
 import materialsData from "../../../content/base/materials.json";
 import gatheringData from "../../../content/base/gathering.json";
 import classicRules from "../../../content/rulesets/classic.json";
@@ -61,7 +62,7 @@ const toB64 = (u: Uint8Array) => { let s = ""; for (let i = 0; i < u.length; i +
 const fromB64 = (b: string, into: Uint8Array) => { const s = atob(b); for (let i = 0; i < s.length && i < into.length; i++) into[i] = s.charCodeAt(i); };
 
 // ---------- Chunk drawing ----------
-interface ChunkData { key: string; img: Phaser.GameObjects.Image; regions: Uint8Array; lastUsed: number; nodes: ResourceNode[] }
+interface ChunkData { key: string; img: Phaser.GameObjects.Image; sprites: Phaser.GameObjects.Image[]; regions: Uint8Array; lastUsed: number; nodes: ResourceNode[] }
 
 
 // ---------- Explored map: drawn cell by cell as land is revealed ----------
@@ -109,12 +110,18 @@ class WalkScene extends Phaser.Scene {
   lastSave = 0;
   gs!: Gathering; panels!: Panels;
   drawnStage = new Map<string, NodeStage>();
+  drawnTall = new Set<string>();
   lastClick = { t: 0, x: 0, y: 0 };
   tapStart: { t: number; x: number; y: number } | null = null;
   lastSweep = 0; lastPanel = 0;
   approach = { lastDist: Infinity, since: 0 };
 
   create() {
+    if (ART) {
+      const tex = this.textures.addImage("art", ART.img)!;
+      for (const [name, [x, y, w, h]] of Object.entries(ART.frames)) tex.add(name, 0, x, y, w, h);
+      tex.setFilter(Phaser.Textures.FilterMode.NEAREST);
+    }
     const save = loadSave();
     this.gs = new Gathering(content, SEED, richness, (n) => this.redrawChunkOf(n));
     this.gs.fromSave(save?.gather);
@@ -181,6 +188,16 @@ class WalkScene extends Phaser.Scene {
   }
 
   buildTown() {
+    if (ART) {
+      const sx = (start.x + 0.5) * TILE, sy = (start.y + 0.5) * TILE;
+      for (const [k, dx, dy] of TOWN_HOUSES) {
+        const f = `house#${k}`; if (!ART.frames[f]) continue;
+        const h = ART.frames[f][3], y = sy + dy * TILE;
+        this.add.image(sx + dx * TILE, y, "art", f).setOrigin(0.5, (h - 10) / h).setDepth(y);
+      }
+      this.add.text(sx, sy - 11 * TILE, "Starting Town", { fontFamily: "Georgia, serif", fontSize: "28px", color: "#fff6d5", stroke: "#000", strokeThickness: 4 }).setOrigin(0.5).setDepth(1e9);
+      return;
+    }
     const g = this.add.graphics().setDepth(500);
     const sx = start.x * TILE, sy = start.y * TILE;
     g.fillStyle(0xb8a07a).fillRect(sx - 9 * TILE, sy - 2 * TILE, 18 * TILE, 4 * TILE); // street
@@ -194,7 +211,7 @@ class WalkScene extends Phaser.Scene {
       g.fillStyle(0x5b3b22).fillRect(x + 1.5 * TILE, y + 3 * TILE, TILE, TILE);
     }
     g.fillStyle(0x7aa6c2).fillCircle(sx, sy, TILE * 1.2); g.lineStyle(4, 0xcfc6b5).strokeCircle(sx, sy, TILE * 1.2); // well
-    this.add.text(sx, sy - 11 * TILE, "Starting Town", { fontFamily: "Georgia, serif", fontSize: "28px", color: "#fff6d5", stroke: "#000", strokeThickness: 4 }).setOrigin(0.5).setDepth(501);
+    this.add.text(sx, sy - 11 * TILE, "Starting Town", { fontFamily: "Georgia, serif", fontSize: "28px", color: "#fff6d5", stroke: "#000", strokeThickness: 4 }).setOrigin(0.5).setDepth(1e9);
   }
 
   buildWaystone(x: number, y: number, i: number) {
@@ -203,7 +220,7 @@ class WalkScene extends Phaser.Scene {
     g.fillStyle(0x8d8f9a).fillRect(-10, -30, 20, 48);
     g.fillStyle(0xa9abb6).fillTriangle(-10, -30, 10, -30, 0, -42);
     const rune = this.add.graphics().setName("rune");
-    const c = this.add.container((x + 0.5) * TILE, (y + 0.5) * TILE, [g, rune]).setDepth(900);
+    const c = this.add.container((x + 0.5) * TILE, (y + 0.5) * TILE, [g, rune]).setDepth((y + 0.5) * TILE + 20);
     this.paintRune(c, this.attuned.has(i));
     return c;
   }
@@ -238,8 +255,11 @@ class WalkScene extends Phaser.Scene {
         for (const n of this.chunks.get(`${cx},${cy}`)?.nodes ?? []) {
           if (Math.abs(n.x - tx) > 2 || Math.abs(n.y - ty) > 2) continue;
           const [ox, oy] = decorOffset(seedInt, n.x, n.y);
-          const lift = n.kind === "tree" && this.gs.stage(n) === "full" ? 0.3 : 0; // tree tops sit above the trunk
-          const d = Math.hypot(n.x + 0.5 + ox - tx, n.y + 0.5 + oy - lift - ty);
+          const full = n.kind === "tree" && this.gs.stage(n) === "full";
+          const lift = full ? 0.3 : 0; // tree tops sit above the trunk
+          let d = Math.hypot(n.x + 0.5 + ox - tx, n.y + 0.5 + oy - lift - ty);
+          // Big Szadi trees: the canopy (about 2.6 tiles above the foot) counts too.
+          if (ART && full && this.drawnTall.has(n.id)) d = Math.min(d, Math.hypot(n.x + 0.5 + ox - tx, n.y + 0.5 + oy - 2.6 - ty) * 0.5);
           if (d < bd) { bd = d; best = n; }
         }
       }
@@ -258,7 +278,7 @@ class WalkScene extends Phaser.Scene {
   redrawChunkOf(n: ResourceNode) {
     const cx = Math.floor(n.x / CHUNK), cy = Math.floor(n.y / CHUNK), key = `${cx},${cy}`;
     const old = this.chunks.get(key); if (!old) return;
-    old.img.destroy(); this.textures.remove(old.key); this.chunks.delete(key);
+    old.img.destroy(); old.sprites.forEach((o) => o.destroy()); this.textures.remove(old.key); this.chunks.delete(key);
     this.buildChunk(cx, cy);
   }
 
@@ -268,7 +288,14 @@ class WalkScene extends Phaser.Scene {
     const tkey = `chunk:${key}:${Math.floor(this.time.now)}`;
     this.textures.addCanvas(tkey, art.canvas);
     const img = this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setDepth(0);
-    this.chunks.set(key, { key: tkey, img, regions: art.regions, lastUsed: this.time.now, nodes: art.nodes });
+    this.textures.get(tkey).setFilter(Phaser.Textures.FilterMode.NEAREST);
+    // Trees stand up out of the ground: own sprites, sorted by their foot so you can walk behind them.
+    const sprites = art.tall.map((t) => {
+      const [, , , h] = ART!.frames[t.frame];
+      return this.add.image(t.x, t.y, "art", t.frame).setOrigin(0.5, (h - t.foot) / h).setScale(t.scale).setDepth(t.y);
+    });
+    for (const t of art.tall) this.drawnTall.add(`${Math.floor(t.x / TILE)},${Math.floor(t.y / TILE)}`);
+    this.chunks.set(key, { key: tkey, img, sprites, regions: art.regions, lastUsed: this.time.now, nodes: art.nodes });
   }
 
   showToast(s: string) { this.toastText = s; this.toastUntil = this.time.now + 2800; }
@@ -306,7 +333,7 @@ class WalkScene extends Phaser.Scene {
     const cap = this.touch ? 36 : 80;
     if (this.chunks.size > cap) {
       const old = [...this.chunks.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed).slice(0, this.chunks.size - cap);
-      for (const [k, c] of old) { c.img.destroy(); this.textures.remove(c.key); this.chunks.delete(k); }
+      for (const [k, c] of old) { c.img.destroy(); c.sprites.forEach((o) => o.destroy()); this.textures.remove(c.key); this.chunks.delete(k); }
     }
   }
 
@@ -353,7 +380,7 @@ class WalkScene extends Phaser.Scene {
       this.walkedSec += dt;
       this.revealAround();
     }
-    this.player.setPosition(this.px * TILE, this.py * TILE);
+    this.player.setPosition(this.px * TILE, this.py * TILE).setDepth(this.py * TILE + 12);
     (this.player.getByName("nose") as Phaser.GameObjects.Triangle).setRotation(this.facing).setPosition(Math.cos(this.facing) * 12, Math.sin(this.facing) * 12);
     this.updateChunks();
 
@@ -538,10 +565,10 @@ class WalkScene extends Phaser.Scene {
   }
 }
 
-new Phaser.Game({
+loadArt().then(() => new Phaser.Game({
   type: Phaser.AUTO,
   parent: "game",
   backgroundColor: "#1d3557",
   scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight },
   scene: [WalkScene],
-});
+}));

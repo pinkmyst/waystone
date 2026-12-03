@@ -134,3 +134,19 @@ test("ore comes from rocks and the volcano gives obsidian to masters", () => {
   const rock = findNode("rock", "mountain");
   assert.equal(rock.kind, "rock");
 });
+
+test("forest trees are spaced for big sprites: none touching, about one per 3–4 tiles in groves", () => {
+  const ns = nodesInRect(world, start.x - 300, start.y - 300, start.x + 300, start.y + 300, start).filter((n) => n.kind === "tree");
+  const at = new Set(ns.map((n) => `${n.x},${n.y}`));
+  for (const n of ns) for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) assert.ok(!at.has(`${n.x + dx},${n.y + dy}`), `trees touch at ${n.x},${n.y}`);
+  // Density over the wooded regions in a wider area (sampled every 7th column).
+  const WOODS = new Set(["forest", "deep_forest", "birch_wood", "autumn_wood", "jungle", "taiga"]);
+  let tiles = 0, trees = 0;
+  for (let y = start.y - 1500; y <= start.y + 1500; y += 1) for (let x = start.x - 1500; x <= start.x + 1500; x += 7) {
+    const r = world.sample(x, y).region; if (!WOODS.has(r)) continue;
+    tiles++; if (nodeAtTile(world, x, y, r)?.kind === "tree") trees++;
+  }
+  const perTile = trees / Math.max(1, tiles);
+  assert.ok(tiles > 2000, `test area needs woods (${tiles})`);
+  assert.ok(perTile > 0.03 && perTile < 0.1, `wood density ${perTile.toFixed(3)} per tile`);
+});
