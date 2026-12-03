@@ -5,7 +5,7 @@ import worldgen from "../../../content/base/worldgen.json";
 import regionsData from "../../../content/base/regions.json";
 import { createWorld, type RegionId, type WorldGenConfig } from "../../shared/src/world/generator";
 import { findStartTown, placeWaystones, isWalkable, landmarksIn, landmarkInCell, type Landmark } from "../../shared/src/world/layout";
-import { drawChunk, decorOffset } from "./draw-land";
+import { drawChunkSteps, decorOffset, type ChunkArt } from "./draw-land";
 import { ART, loadArt, TOWN_HOUSES } from "./art";
 import materialsData from "../../../content/base/materials.json";
 import gatheringData from "../../../content/base/gathering.json";
@@ -17,7 +17,7 @@ import type { NodeStage } from "../../shared/src/rules/gather";
 import { Gathering, type Message } from "./gathering";
 import { Panels } from "./panels";
 import { hash2, seedToInt } from "../../shared/src/world/noise";
-import { LightFilter, castShadow, epx2, loadSettings, saveSettings } from "./light";
+import { LightFilter, castShadow, epx2, epx2Async, loadSettings, saveSettings } from "./light";
 
 // Full screen resolution: the game canvas and the HUD are drawn in device pixels; the camera zooms by DPR.
 const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
@@ -318,18 +318,36 @@ class WalkScene extends Phaser.Scene {
     this.approach = { lastDist: Infinity, since: this.time.now };
   }
 
+  /** A tree or rock changed: draw its chunk again in the background; the old one stays up until the new one is ready. */
   redrawChunkOf(n: ResourceNode) {
     const cx = Math.floor(n.x / CHUNK), cy = Math.floor(n.y / CHUNK), key = `${cx},${cy}`;
-    const old = this.chunks.get(key); if (!old) return;
-    old.img.destroy(); old.sprites.forEach((o) => o.destroy()); this.textures.remove(old.key); this.chunks.delete(key);
-    this.buildChunk(cx, cy);
+    if (this.chunks.has(key)) this.redraws.add(key);
   }
 
-  buildChunk(cx: number, cy: number) {
+  // ---- Chunk loading: drawn a few milliseconds per frame, rounded on a worker thread, then installed. ----
+  job: { key: string; cx: number; cy: number; gen: Generator<void, ChunkArt> } | null = null;
+  pending = new Set<string>();   // drawn, waiting for the rounded (EPX) copy
+  redraws = new Set<string>();   // chunks to draw again (a node changed)
+  startJob(cx: number, cy: number) {
     const key = `${cx},${cy}`;
-    const art = drawChunk(world, seedInt, cx, cy, CHUNK, TILE, REGION_LIST, REGION_RGB, start, (n) => { const st = this.gs.stage(n); this.drawnStage.set(n.id, st); return st; });
-    const tkey = `chunk:${key}:${Math.floor(this.time.now)}`;
-    this.textures.addCanvas(tkey, this.AS === 2 ? epx2(art.canvas) : art.canvas);
+    this.job = { key, cx, cy, gen: drawChunkSteps(world, seedInt, cx, cy, CHUNK, TILE, REGION_LIST, REGION_RGB, start, (n) => { const st = this.gs.stage(n); this.drawnStage.set(n.id, st); return st; }) };
+  }
+  runJob(budgetMs: number) {
+    const t0 = performance.now();
+    while (this.job && performance.now() - t0 < budgetMs) {
+      const r = this.job.gen.next(); if (!r.done) continue;
+      const { key, cx, cy } = this.job; this.job = null;
+      const art = r.value;
+      if (this.AS === 2) { this.pending.add(key); epx2Async(art.canvas).then((src) => { this.pending.delete(key); this.installChunk(cx, cy, art, src); }); }
+      else this.installChunk(cx, cy, art, art.canvas);
+    }
+  }
+  installChunk(cx: number, cy: number, art: ChunkArt, src: HTMLCanvasElement | ImageBitmap) {
+    const key = `${cx},${cy}`;
+    const old = this.chunks.get(key);
+    if (old) { old.img.destroy(); old.sprites.forEach((o) => o.destroy()); this.textures.remove(old.key); this.chunks.delete(key); }
+    const tkey = `chunk:${key}:${this.chunkSeq++}`;
+    if (src instanceof HTMLCanvasElement) this.textures.addCanvas(tkey, src); else this.textures.addImage(tkey, src as any);
     const img = this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setDepth(0).setScale(1 / this.AS);
     this.textures.get(tkey).setFilter(this.AS === 2 ? Phaser.Textures.FilterMode.LINEAR : Phaser.Textures.FilterMode.NEAREST);
     // Trees stand up out of the ground: own sprites, sorted by their foot so you can walk behind them.
@@ -340,6 +358,13 @@ class WalkScene extends Phaser.Scene {
     });
     for (const t of art.tall) this.drawnTall.add(`${Math.floor(t.x / TILE)},${Math.floor(t.y / TILE)}`);
     this.chunks.set(key, { key: tkey, img, sprites, regions: art.regions, lastUsed: this.time.now, nodes: art.nodes, water: art.water });
+    this.dropQuick(key);
+  }
+  chunkSeq = 0;
+  /** Draws a chunk right away (start-up and scripted tests). */
+  buildChunk(cx: number, cy: number) {
+    this.startJob(cx, cy); const it = this.job!.gen; let r = it.next(); while (!r.done) r = it.next(); this.job = null;
+    this.installChunk(cx, cy, r.value, r.value.canvas); if (this.AS === 2) this.redraws.add(`${cx},${cy}`); // rounded copy follows
   }
 
   showToast(s: string) { this.toastText = s; this.toastUntil = this.time.now + 2800; }
@@ -393,13 +418,18 @@ class WalkScene extends Phaser.Scene {
       missing.push([cx, cy, Math.hypot(cx - pcx, cy - pcy) - (inView ? 100 : 0)]); // what you can see first, nearest first
     }
     missing.sort((a, b) => a[2] - b[2]);
-    const budget = this.AS === 2 ? 1 : 2; // spread work over frames
-    for (const [cx, cy] of missing.slice(0, budget)) { this.buildChunk(cx, cy); this.dropQuick(`${cx},${cy}`); }
+    // Background drawing: a little each frame, more when something you can see is still missing.
+    if (!this.job) {
+      const next = missing.find(([cx, cy]) => !this.pending.has(`${cx},${cy}`));
+      if (next) this.startJob(next[0], next[1]);
+      else { const r = [...this.redraws].find((k) => !this.pending.has(k)); if (r) { this.redraws.delete(r); const [cx, cy] = r.split(",").map(Number); if (this.chunks.has(r)) this.startJob(cx, cy); } }
+    }
+    this.runJob(missing.length && missing[0][2] < -50 ? 10 : 5);
     // Keep at least everything around the view, or zoomed out it would rebuild the same chunks forever.
     const need = (x1 - x0 + 1) * (y1 - y0 + 1);
     const cap = Math.max(need + 6, this.AS === 2 ? (this.touch ? 16 : 36) : this.touch ? 36 : 80); // rounded chunks are 4x the memory
     if (this.chunks.size > cap) {
-      const old = [...this.chunks.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed).slice(0, this.chunks.size - cap);
+      const old = [...this.chunks.entries()].filter(([k]) => !this.redraws.has(k)).sort((a, b) => a[1].lastUsed - b[1].lastUsed).slice(0, this.chunks.size - cap);
       for (const [k, c] of old) { c.img.destroy(); c.sprites.forEach((o) => o.destroy()); this.textures.remove(c.key); this.chunks.delete(k); }
     }
     for (const k of [...this.quick.keys()]) { const [cx, cy] = k.split(",").map(Number); if (cx < x0 || cx > x1 || cy < y0 || cy > y1) this.dropQuick(k); }

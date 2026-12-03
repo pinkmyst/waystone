@@ -242,8 +242,14 @@ function decorateArt(g: G, r: RegionId, x: number, y: number, roll: number): boo
   return true;
 }
 
-export function drawChunk(world: World, seedInt: number, cx: number, cy: number, CHUNK: number, TILE: number,
-  regionList: RegionId[], regionRgb: Map<RegionId, number[]>, start: { x: number; y: number }, stageOf: (n: ResourceNode) => NodeStage): ChunkArt {
+/** Draws a chunk in one go (used where a quick redraw is needed). */
+export function drawChunk(...a: Parameters<typeof drawChunkSteps>): ChunkArt {
+  const it = drawChunkSteps(...a); let r = it.next(); while (!r.done) r = it.next(); return r.value;
+}
+
+/** Draws a chunk in small steps: the caller runs it a few milliseconds per frame, so walking never stalls. */
+export function* drawChunkSteps(world: World, seedInt: number, cx: number, cy: number, CHUNK: number, TILE: number,
+  regionList: RegionId[], regionRgb: Map<RegionId, number[]>, start: { x: number; y: number }, stageOf: (n: ResourceNode) => NodeStage): Generator<void, ChunkArt> {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = CHUNK * TILE;
   const g = canvas.getContext("2d")!;
@@ -305,14 +311,17 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
       const n = nearTown(tx, ty) ? null : nodeAtTile(world, tx, ty, r, d);
       if (n) nodes.push(n); else decor.push([i, j, r, hash2(seedInt ^ 0xc05e, tx, ty), d]);
     }
+    if ((j & 3) === 3) yield;
   }
   // Small cosmetics first, then trees and rocks row by row so lower ones overlap higher ones.
+  yield;
   for (const [i, j, r, roll, d] of decor) {
     const [ox, oy] = decorOffset(seedInt, x0 + i, y0 + j);
     const x = (i + 0.5 + ox) * TILE, y = (j + 0.5 + oy) * TILE;
     if (ART && road(i, j)) continue;
     if (!(ART && decorateArt(g, r, x, y, roll))) decorate(g, r, x, y, roll, d);
   }
+  yield;
   for (const n of nodes) {
     const [ox, oy] = decorOffset(seedInt, n.x, n.y);
     const x = (n.x - x0 + 0.5 + ox) * TILE, y = (n.y - y0 + 0.5 + oy) * TILE;
@@ -321,7 +330,8 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
   for (const l of lms) drawLandmark(g, l, (l.x - x0 + 0.5) * TILE, (l.y - y0 + 0.5) * TILE, hash2(seedInt, l.x, l.y));
   const water: number[] = [];
   if (ART) {
-    bakeCanopy(g, world, seedInt, x0, y0, CHUNK, TILE);
+    yield;
+    yield* bakeCanopy(g, world, seedInt, x0, y0, CHUNK, TILE);
     for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) if (ART_WATER.has(regionList[reg[j * CHUNK + i]])) water.push(i, j);
   }
   return { canvas, regions: reg, landmarks: lms, nodes, tall, water };
@@ -329,7 +339,7 @@ export function drawChunk(world: World, seedInt: number, cx: number, cy: number,
 
 // ---------- Baked light (Stage 2): cooler shade under the woods with dappled sunlight breaking through ----------
 let dappleNoise: ((x: number, y: number) => number) | null = null;
-function bakeCanopy(g: G, world: World, seedInt: number, x0: number, y0: number, CHUNK: number, TILE: number) {
+function* bakeCanopy(g: G, world: World, seedInt: number, x0: number, y0: number, CHUNK: number, TILE: number) {
   const PAD = 4, N = CHUNK + PAD * 2;
   let m = new Float32Array(N * N), any = false;
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) if (WOODS.has(world.sample(x0 + i - PAD, y0 + j - PAD).region)) { m[j * N + i] = 1; any = true; }
@@ -345,6 +355,7 @@ function bakeCanopy(g: G, world: World, seedInt: number, x0: number, y0: number,
   const sg = sc.getContext("2d")!; const sd = sg.createImageData(N, N);
   for (let k = 0; k < N * N; k++) { const c = m[k]; sd.data[k * 4] = 255 * (1 - 0.18 * c); sd.data[k * 4 + 1] = 255 * (1 - 0.162 * c); sd.data[k * 4 + 2] = 255 * (1 - 0.126 * c); sd.data[k * 4 + 3] = 255; }
   sg.putImageData(sd, 0, 0);
+  yield;
   g.save(); g.imageSmoothingEnabled = true; g.globalCompositeOperation = "multiply";
   g.drawImage(sc, -(PAD - 0.5) * TILE, -(PAD - 0.5) * TILE, N * TILE, N * TILE);
   // Dappled light: soft spots of warm sun (screen-added), only where the canopy is.
@@ -357,6 +368,7 @@ function bakeCanopy(g: G, world: World, seedInt: number, x0: number, y0: number,
     return (m[iy * N + ix] * (1 - ux) + m[iy * N + ix + 1] * ux) * (1 - uy) + (m[(iy + 1) * N + ix] * (1 - ux) + m[(iy + 1) * N + ix + 1] * ux) * uy;
   };
   for (let j = 0; j < D; j++) for (let i = 0; i < D; i++) {
+    if (i === 0 && (j & 31) === 31) yield;
     const wx = x0 * TILE + i * F, wy = y0 * TILE + j * F;
     const c = canopyAt((i * F) / TILE, (j * F) / TILE); if (c < 0.05) continue;
     const n = (dappleNoise(wx / 52, wy / 52) * 0.5 + 0.5) * 0.7 + (dappleNoise(wx / 19 + 31, wy / 19) * 0.5 + 0.5) * 0.3;

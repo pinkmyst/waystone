@@ -155,3 +155,46 @@ export function castShadow(img: CanvasImageSource, sx: number, sy: number, w: nu
   go.globalAlpha = 0.34 * k; go.drawImage(small, 0, 0, cw, ch);
   return { canvas: out, ox: 6 - pad, oy: 4 + pad };
 }
+
+// ---------- EPX on a background thread ----------
+// The same rule as epx2, on raw pixels, so rounding a chunk never blocks a frame. Falls back to epx2 if workers are unavailable.
+const EPX_WORKER = `onmessage = (e) => {
+  const { id, w, h, buf } = e.data; const a = new Uint32Array(buf), W2 = w * 2, b = new Uint32Array(W2 * h * 2);
+  for (let y = 0; y < h; y++) {
+    const row = y * w, up = (y > 0 ? y - 1 : y) * w, dn = (y < h - 1 ? y + 1 : y) * w, o = y * 2 * W2;
+    for (let x = 0; x < w; x++) {
+      const P = a[row + x], A = a[up + x], D = a[dn + x], C = a[row + (x > 0 ? x - 1 : x)], B = a[row + (x < w - 1 ? x + 1 : x)];
+      let p1 = P, p2 = P, p3 = P, p4 = P;
+      if (A !== D && C !== B) { if (C === A) p1 = A; if (A === B) p2 = B; if (D === C) p3 = C; if (B === D) p4 = D; }
+      const i = o + x * 2; b[i] = p1; b[i + 1] = p2; b[i + W2] = p3; b[i + W2 + 1] = p4;
+    }
+  }
+  postMessage({ id, buf: b.buffer }, [b.buffer]);
+};`;
+let worker: Worker | null | undefined;
+const waiting = new Map<number, (c: ImageBitmap | HTMLCanvasElement) => void>();
+let nextId = 1;
+/** Rounded (EPX 2x) copy of a canvas, made off the main thread when possible. */
+export function epx2Async(src: HTMLCanvasElement): Promise<ImageBitmap | HTMLCanvasElement> {
+  if (worker === undefined) {
+    try {
+      worker = new Worker(URL.createObjectURL(new Blob([EPX_WORKER], { type: "text/javascript" })));
+      worker.onmessage = (e) => {
+        const { id, buf } = e.data as { id: number; buf: ArrayBuffer }; const done = waiting.get(id); waiting.delete(id); if (!done) return;
+        const w = sizes.get(id)!; sizes.delete(id);
+        createImageBitmap(new ImageData(new Uint8ClampedArray(buf), w[0], w[1])).then(done, () => done(epxFromBuffer(buf, w[0], w[1])));
+      };
+      worker.onerror = () => { worker = null; for (const [id, done] of waiting) { waiting.delete(id); const s = sources.get(id); sources.delete(id); if (s) done(epx2(s)); } };
+    } catch { worker = null; }
+  }
+  if (!worker) return Promise.resolve(epx2(src));
+  const id = nextId++, w = src.width, h = src.height;
+  const buf = src.getContext("2d")!.getImageData(0, 0, w, h).data.buffer;
+  sizes.set(id, [w * 2, h * 2]); sources.set(id, src);
+  return new Promise((res) => { waiting.set(id, (c) => { sources.delete(id); res(c); }); worker!.postMessage({ id, w, h, buf }, [buf]); });
+}
+const sizes = new Map<number, [number, number]>();
+const sources = new Map<number, HTMLCanvasElement>();
+function epxFromBuffer(buf: ArrayBuffer, w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(buf), w, h), 0, 0); return c;
+}
