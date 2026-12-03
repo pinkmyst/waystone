@@ -201,7 +201,7 @@ class WalkScene extends Phaser.Scene {
     this.input.on("pointerup", release); this.input.on("pointerupoutside", release);
     if (this.touch) this.cameras.main.setZoom(0.75 * DPR);
     this.input.on("wheel", (_p: any, _o: any, _dx: number, dy: number) => {
-      const z = Phaser.Math.Clamp(this.cameras.main.zoom * (dy > 0 ? 0.9 : 1.1), 0.35 * DPR, 3 * DPR); this.cameras.main.setZoom(z);
+      const z = Phaser.Math.Clamp(this.cameras.main.zoom * (dy > 0 ? 0.9 : 1.1), 0.5 * DPR, 3 * DPR); this.cameras.main.setZoom(z);
     });
 
     this.showToast(save ? "Welcome back" : "Waystone — explore the continent");
@@ -641,7 +641,7 @@ class WalkScene extends Phaser.Scene {
         ["Pack", () => this.panels.toggle("pack")],
         ["Skills", () => this.panels.toggle("skills")],
         ["+", () => cam.setZoom(Math.min(3 * DPR, cam.zoom * 1.25))],
-        ["−", () => cam.setZoom(Math.max(0.35 * DPR, cam.zoom / 1.25))],
+        ["−", () => cam.setZoom(Math.max(0.5 * DPR, cam.zoom / 1.25))],
         [SETTINGS.pixels === "rounded" ? "Round" : "Crisp", () => this.togglePixels()],
       ];
       let bx = 12;
