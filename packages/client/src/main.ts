@@ -124,6 +124,7 @@ class WalkScene extends Phaser.Scene {
   light: LightFilter | null = null;
   sparkles!: Phaser.GameObjects.Graphics;
   shadowKeys = new Map<string, { key: string; ox: number; oy: number }>();
+  quick = new Map<string, Phaser.GameObjects.Image>();
 
   create() {
     if (ART) {
@@ -360,24 +361,48 @@ class WalkScene extends Phaser.Scene {
     }
   }
 
-  updateChunks() {
-    const cam = this.cameras.main; const view = cam.worldView;
-    const pad = TILE * CHUNK;
-    const x0 = Math.floor((view.x - pad) / (TILE * CHUNK)), x1 = Math.floor((view.right + pad) / (TILE * CHUNK));
-    const y0 = Math.floor((view.y - pad) / (TILE * CHUNK)), y1 = Math.floor((view.bottom + pad) / (TILE * CHUNK));
-    let built = 0;
-    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
-      const key = `${cx},${cy}`; const have = this.chunks.get(key);
-      if (have) { have.lastUsed = this.time.now; continue; }
-      if (built >= (this.AS === 2 ? 1 : 2)) continue; // spread work over frames
-      this.buildChunk(cx, cy);
-      built++;
+  /** Cheap stand-in for a chunk that isn't drawn yet: one pixel per tile in its region colour, so the
+   *  background never shows through while the real art is being drawn. */
+  quickChunk(cx: number, cy: number) {
+    const key = `${cx},${cy}`; if (this.quick.has(key)) return;
+    const c = document.createElement("canvas"); c.width = c.height = CHUNK;
+    const g = c.getContext("2d")!; const d = g.createImageData(CHUNK, CHUNK);
+    for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) {
+      const [r, gg, b] = REGION_RGB.get(world.sample(cx * CHUNK + i, cy * CHUNK + j).region)!, o = (j * CHUNK + i) * 4;
+      d.data[o] = r * 0.8; d.data[o + 1] = gg * 0.8; d.data[o + 2] = b * 0.8; d.data[o + 3] = 255;
     }
-    const cap = this.AS === 2 ? (this.touch ? 16 : 36) : this.touch ? 36 : 80; // rounded chunks are 4x the memory
+    g.putImageData(d, 0, 0);
+    const tkey = `quick:${key}`; this.textures.addCanvas(tkey, c)!.setFilter(Phaser.Textures.FilterMode.LINEAR);
+    this.quick.set(key, this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setScale(TILE).setDepth(-1));
+  }
+  dropQuick(key: string) { const q = this.quick.get(key); if (q) { q.destroy(); this.textures.remove(`quick:${key}`); this.quick.delete(key); } }
+
+  updateChunks() {
+    const cam = this.cameras.main; const view = cam.worldView, CP = TILE * CHUNK;
+    const pad = CP;
+    const x0 = Math.floor((view.x - pad) / CP), x1 = Math.floor((view.right + pad) / CP);
+    const y0 = Math.floor((view.y - pad) / CP), y1 = Math.floor((view.bottom + pad) / CP);
+    const vx0 = Math.floor(view.x / CP), vx1 = Math.floor(view.right / CP), vy0 = Math.floor(view.y / CP), vy1 = Math.floor(view.bottom / CP);
+    const pcx = this.px / CHUNK - 0.5, pcy = this.py / CHUNK - 0.5;
+    const missing: [number, number, number][] = [];
+    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
+      const have = this.chunks.get(`${cx},${cy}`);
+      if (have) { have.lastUsed = this.time.now; continue; }
+      const inView = cx >= vx0 && cx <= vx1 && cy >= vy0 && cy <= vy1;
+      if (inView) this.quickChunk(cx, cy);
+      missing.push([cx, cy, Math.hypot(cx - pcx, cy - pcy) - (inView ? 100 : 0)]); // what you can see first, nearest first
+    }
+    missing.sort((a, b) => a[2] - b[2]);
+    const budget = this.AS === 2 ? 1 : 2; // spread work over frames
+    for (const [cx, cy] of missing.slice(0, budget)) { this.buildChunk(cx, cy); this.dropQuick(`${cx},${cy}`); }
+    // Keep at least everything around the view, or zoomed out it would rebuild the same chunks forever.
+    const need = (x1 - x0 + 1) * (y1 - y0 + 1);
+    const cap = Math.max(need + 6, this.AS === 2 ? (this.touch ? 16 : 36) : this.touch ? 36 : 80); // rounded chunks are 4x the memory
     if (this.chunks.size > cap) {
       const old = [...this.chunks.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed).slice(0, this.chunks.size - cap);
       for (const [k, c] of old) { c.img.destroy(); c.sprites.forEach((o) => o.destroy()); this.textures.remove(c.key); this.chunks.delete(k); }
     }
+    for (const k of [...this.quick.keys()]) { const [cx, cy] = k.split(",").map(Number); if (cx < x0 || cx > x1 || cy < y0 || cy > y1) this.dropQuick(k); }
   }
 
   update(_t: number, dtMs: number) {
