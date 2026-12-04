@@ -342,12 +342,12 @@ class WalkScene extends Phaser.Scene {
       else this.installChunk(cx, cy, art, art.canvas);
     }
   }
-  installChunk(cx: number, cy: number, art: ChunkArt, src: HTMLCanvasElement | ImageBitmap) {
+  installChunk(cx: number, cy: number, art: ChunkArt, src: HTMLCanvasElement) {
     const key = `${cx},${cy}`;
     const old = this.chunks.get(key);
     if (old) { old.img.destroy(); old.sprites.forEach((o) => o.destroy()); this.textures.remove(old.key); this.chunks.delete(key); }
     const tkey = `chunk:${key}:${this.chunkSeq++}`;
-    if (src instanceof HTMLCanvasElement) this.textures.addCanvas(tkey, src); else this.textures.addImage(tkey, src as any);
+    this.textures.addCanvas(tkey, src);
     const img = this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setDepth(0).setScale(1 / this.AS);
     this.textures.get(tkey).setFilter(this.AS === 2 ? Phaser.Textures.FilterMode.LINEAR : Phaser.Textures.FilterMode.NEAREST);
     // Trees stand up out of the ground: own sprites, sorted by their foot so you can walk behind them.

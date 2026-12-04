@@ -172,17 +172,23 @@ const EPX_WORKER = `onmessage = (e) => {
   postMessage({ id, buf: b.buffer }, [b.buffer]);
 };`;
 let worker: Worker | null | undefined;
-const waiting = new Map<number, (c: ImageBitmap | HTMLCanvasElement) => void>();
+const waiting = new Map<number, (c: HTMLCanvasElement) => void>();
 let nextId = 1;
 /** Rounded (EPX 2x) copy of a canvas, made off the main thread when possible. */
-export function epx2Async(src: HTMLCanvasElement): Promise<ImageBitmap | HTMLCanvasElement> {
+export function epx2Async(src: HTMLCanvasElement): Promise<HTMLCanvasElement> {
   if (worker === undefined) {
     try {
       worker = new Worker(URL.createObjectURL(new Blob([EPX_WORKER], { type: "text/javascript" })));
       worker.onmessage = (e) => {
         const { id, buf } = e.data as { id: number; buf: ArrayBuffer }; const done = waiting.get(id); waiting.delete(id); if (!done) return;
         const w = sizes.get(id)!; sizes.delete(id);
-        createImageBitmap(new ImageData(new Uint8ClampedArray(buf), w[0], w[1])).then(done, () => done(epxFromBuffer(buf, w[0], w[1])));
+        // Plain canvas, not ImageBitmap: some browser/GPU combinations upload ImageBitmaps upside down.
+        // The pixels go in a strip per animation frame so copying 2048x2048 never stalls a frame.
+        const c = document.createElement("canvas"); c.width = w[0]; c.height = w[1];
+        const g = c.getContext("2d")!, img = new ImageData(new Uint8ClampedArray(buf), w[0], w[1]), STRIP = 256;
+        let y = 0;
+        const step = () => { g.putImageData(img, 0, 0, 0, y, w[0], Math.min(STRIP, w[1] - y)); y += STRIP; if (y < w[1]) requestAnimationFrame(step); else done(c); };
+        step();
       };
       worker.onerror = () => { worker = null; for (const [id, done] of waiting) { waiting.delete(id); const s = sources.get(id); sources.delete(id); if (s) done(epx2(s)); } };
     } catch { worker = null; }
@@ -195,6 +201,3 @@ export function epx2Async(src: HTMLCanvasElement): Promise<ImageBitmap | HTMLCan
 }
 const sizes = new Map<number, [number, number]>();
 const sources = new Map<number, HTMLCanvasElement>();
-function epxFromBuffer(buf: ArrayBuffer, w: number, h: number): HTMLCanvasElement {
-  const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(buf), w, h), 0, 0); return c;
-}
