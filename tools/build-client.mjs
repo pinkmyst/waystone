@@ -22,9 +22,10 @@ console.log("dist/Waystone.html", (html.length / 1024).toFixed(0), "KB");
 // Private build with the Szadi atlas embedded (licence: never commit or share it). Made only when the atlas exists:
 // python tools/art/build-atlas.py <unpacked packs> art-packs/atlas
 const ATLAS = "art-packs/atlas";
-if (existsSync(`${ATLAS}/atlas.png`)) {
+if (existsSync(`${ATLAS}/atlas.json`)) {
   const meta = JSON.parse(readFileSync(`${ATLAS}/atlas.json`, "utf8"));
-  const art = { png: "data:image/png;base64," + readFileSync(`${ATLAS}/atlas.png`).toString("base64"), frames: meta.frames, groups: meta.groups };
+  const pngs = meta.pages.map((p) => "data:image/png;base64," + readFileSync(`${ATLAS}/${p}`).toString("base64"));
+  const art = { pngs, frames: meta.frames, groups: meta.groups, feet: meta.feet };
   const priv = page(`<script>window.WAYSTONE_ART=${JSON.stringify(art)}</script>`);
   mkdirSync("out", { recursive: true });
   writeFileSync("out/Waystone-art.html", priv);

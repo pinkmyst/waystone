@@ -5,7 +5,7 @@ import { isWalkable, landmarksIn, type Landmark } from "../../shared/src/world/l
 import { nodeAtTile, type ResourceNode } from "../../shared/src/world/nodes";
 import type { NodeStage } from "../../shared/src/rules/gather";
 import { hash2, makeSimplex } from "../../shared/src/world/noise";
-import { ART, blit, tileAt, pickFrame, blob, artGround, WOODS, MEADOWS, ART_WATER, ANY_WATER, townRoad, treeFrame, TREE_FOOT } from "./art";
+import { ART, blit, tileAt, pickFrame, blob, WOODS, MEADOWS, ANY_WATER, SCATTER, layerOf, layerName, townRoad, treeGroup, footOf } from "./art";
 
 type G = CanvasRenderingContext2D;
 
@@ -196,11 +196,8 @@ export function drawLandmark(g: G, l: Landmark, x: number, y: number, v: number)
 }
 
 /** A sprite that stands up out of the ground (drawn by the scene, depth-sorted by its foot). World pixels. */
-export interface Tall { frame: string; x: number; y: number; scale: number; foot: number }
+export interface Tall { frame: string; group: string; x: number; y: number; scale: number; foot: number; node?: string }
 export interface ChunkArt { canvas: HTMLCanvasElement; regions: Uint8Array; landmarks: Landmark[]; nodes: ResourceNode[]; tall: Tall[]; water: number[] }
-
-/** Trees in these regions keep the placeholder look for now (pines, giant mushrooms). */
-const PLACEHOLDER_TREES = new Set<RegionId>(["taiga", "tundra", "snow", "mountain", "fungal_wood"]);
 
 function softShadow(g: G, x: number, y: number, rx: number, ry: number, a: number) {
   g.save(); g.translate(x, y); g.scale(1, ry / rx);
@@ -217,19 +214,21 @@ function drawResourceArt(g: G, n: ResourceNode, stage: NodeStage, x: number, y: 
     blit(g, f, x, y + 6, stage === "bare" ? 0.5 : 0.62 + v * 0.3, 0, stage === "bare" ? 0.8 : 1);
     return true;
   }
-  if (PLACEHOLDER_TREES.has(n.region)) return false;
   if (stage === "stump") { blit(g, pickFrame("stump", v)!, x, y + 8, 0.7); return true; }
   if (stage === "sapling") { blit(g, pickFrame("sprout", v)!, x, y + 6, 1.6); return true; }
-  const scale = stage === "young" ? 0.55 : 0.92 + v * 0.16;
+  const [group, k] = treeGroup(n.region, v);
+  const scale = k * (stage === "young" ? 0.55 : 0.92 + v * 0.16);
   softShadow(g, x + 6 * scale, y + 4 * scale, 30 * scale, 11 * scale, 0.28);
-  tall.push({ frame: treeFrame(n.region, v), x: wx, y: wy, scale, foot: TREE_FOOT });
+  tall.push({ frame: `${group}#0`, group, x: wx, y: wy, scale, foot: footOf(group), node: n.id });
   return true;
 }
 
 /** Cosmetic Szadi props for the art regions. */
 function decorateArt(g: G, r: RegionId, x: number, y: number, roll: number): boolean {
-  if (ART_WATER.has(r)) return true;
+  if (ANY_WATER.has(r)) return true;
   const k = (roll * 997) % 1;
+  const sc = SCATTER[r];
+  if (sc) { if (roll < sc[1]) blit(g, pickFrame(sc[0], k)!, x, y + 8, sc[2]); return true; }
   if (WOODS.has(r)) {
     if (roll < 0.1) blit(g, pickFrame("bush", k)!, x, y + 8, 0.8);
     else if (roll < 0.3) blit(g, pickFrame("sprout", k)!, x, y + 6);
@@ -238,7 +237,7 @@ function decorateArt(g: G, r: RegionId, x: number, y: number, roll: number): boo
     if (roll < fl) blit(g, pickFrame("flower", k)!, x, y + 6);
     else if (roll < fl + 0.025) blit(g, pickFrame("flower_bush", k)!, x, y + 8, 0.8);
     else if (roll < fl + 0.06) blit(g, pickFrame("bush", k)!, x, y + 8, 0.7);
-  } else return false;
+  }
   return true;
 }
 
@@ -264,7 +263,8 @@ export function* drawChunkSteps(world: World, seedInt: number, cx: number, cy: n
   const tall: Tall[] = [];
   const P = CHUNK + 2, preg: RegionId[] = new Array(P * P);
   if (ART) for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) preg[j * P + i] = world.sample(x0 + i - 1, y0 + j - 1).region;
-  const regAt = (i: number, j: number) => preg[(j + 1) * P + (i + 1)];
+  const play = new Int8Array(P * P); if (ART) for (let k = 0; k < P * P; k++) play[k] = layerOf(preg[k]);
+  const layerAt = (i: number, j: number) => play[(j + 1) * P + (i + 1)];
   const road = (i: number, j: number) => townRoad(x0 + i - start.x, y0 + j - start.y);
   const roll = (salt: number, tx: number, ty: number) => hash2(seedInt ^ salt, tx, ty);
   const nodes: ResourceNode[] = [];
@@ -278,29 +278,31 @@ export function* drawChunkSteps(world: World, seedInt: number, cx: number, cy: n
       const d = world.cover(tx, ty);
       const slope = 1 - ((h(1, 0) - h(-1, 0)) + (h(0, 1) - h(0, -1))) * 260;
       const jit = 0.95 + hash2(seedInt, tx, ty) * 0.08;
-      // Ground colour in 2×2 quarter cells, each sampled on its own, so region borders don't step tile by tile.
-      const Q = TILE / 2;
-      for (let q = 0; q < 4; q++) {
-        const qx = q & 1, qy = q >> 1;
-        const qr = world.sample(tx + 0.25 + qx * 0.5, ty + 0.25 + qy * 0.5).region;
-        const [cr, cg, cb] = regionRgb.get(qr)!;
-        const water = !isWalkable(qr) || qr === "stream";
-        const shade = water ? (qr === "stream" ? 1 : 1 + h(0, 0) * 1.5) : slope;
-        const patch = water ? 1 : 1.07 - 0.16 * d; // groves darker, clearings lighter
-        const k = Math.max(0.55, Math.min(1.4, shade)) * jit * patch;
-        g.fillStyle = `rgb(${cr * k | 0},${cg * k | 0},${cb * k | 0})`;
-        g.fillRect(i * TILE + qx * Q, j * TILE + qy * Q, Q, Q);
-      }
-      if (ART && artGround(r)) {
-        const px = i * TILE, py = j * TILE;
-        tileAt(g, pickFrame("forest_floor", roll(0xf100, tx, ty))!, px, py);
-        if (MEADOWS.has(r)) {
-          const key = blob((a, b) => MEADOWS.has(regAt(i + a, j + b)));
-          tileAt(g, key === "1111" ? pickFrame("meadow_fill", roll(0xf101, tx, ty))! : `meadow_over:${key}#0`, px, py);
-        } else if (ART_WATER.has(r)) {
-          const key = blob((a, b) => ANY_WATER.has(regAt(i + a, j + b)));
-          const edge = ART!.groups[`water_edge:${key}`];
-          tileAt(g, edge ? edge[Math.floor(roll(0xf102, tx, ty) * edge.length)] : pickFrame("water_fill", roll(0xf103, tx, ty))!, px, py);
+      if (ART) {
+        // Szadi ground: own fill, or (at a border with a lower material) the lower one's fill under our ragged edge.
+        const px = i * TILE, py = j * TILE, L = layerAt(i, j), name = layerName(L);
+        const key = blob((a, b) => layerAt(i + a, j + b) >= L);
+        const over = key === "1111" ? null : ART.groups[`${name}_over:${key}`];
+        if (over) {
+          let under = -1;
+          for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const l2 = layerAt(i + a, j + b); if (l2 < L && l2 > under) under = l2; }
+          tileAt(g, pickFrame(`${layerName(under < 0 ? L : under)}_fill`, roll(0xf100, tx, ty))!, px, py);
+          tileAt(g, over[Math.floor(roll(0xf102, tx, ty) * over.length)], px, py);
+        } else tileAt(g, pickFrame(`${name}_fill`, roll(0xf101, tx, ty))!, px, py);
+        if (r === "deep_sea") { g.fillStyle = "rgba(14,40,80,0.35)"; g.fillRect(px, py, TILE, TILE); }
+      } else {
+        // Placeholder ground in 2×2 quarter cells, each sampled on its own, so region borders don't step tile by tile.
+        const Q = TILE / 2;
+        for (let q = 0; q < 4; q++) {
+          const qx = q & 1, qy = q >> 1;
+          const qr = world.sample(tx + 0.25 + qx * 0.5, ty + 0.25 + qy * 0.5).region;
+          const [cr, cg, cb] = regionRgb.get(qr)!;
+          const water = !isWalkable(qr) || qr === "stream";
+          const shade = water ? (qr === "stream" ? 1 : 1 + h(0, 0) * 1.5) : slope;
+          const patch = water ? 1 : 1.07 - 0.16 * d; // groves darker, clearings lighter
+          const k = Math.max(0.55, Math.min(1.4, shade)) * jit * patch;
+          g.fillStyle = `rgb(${cr * k | 0},${cg * k | 0},${cb * k | 0})`;
+          g.fillRect(i * TILE + qx * Q, j * TILE + qy * Q, Q, Q);
         }
       }
       if (ART && road(i, j)) {
@@ -332,7 +334,7 @@ export function* drawChunkSteps(world: World, seedInt: number, cx: number, cy: n
   if (ART) {
     yield;
     yield* bakeCanopy(g, world, seedInt, x0, y0, CHUNK, TILE);
-    for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) if (ART_WATER.has(regionList[reg[j * CHUNK + i]])) water.push(i, j);
+    for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) if (ANY_WATER.has(regionList[reg[j * CHUNK + i]])) water.push(i, j);
   }
   return { canvas, regions: reg, landmarks: lms, nodes, tall, water };
 }

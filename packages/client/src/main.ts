@@ -6,7 +6,8 @@ import regionsData from "../../../content/base/regions.json";
 import { createWorld, type RegionId, type WorldGenConfig } from "../../shared/src/world/generator";
 import { findStartTown, placeWaystones, isWalkable, landmarksIn, landmarkInCell, type Landmark } from "../../shared/src/world/layout";
 import { drawChunkSteps, decorOffset, type ChunkArt } from "./draw-land";
-import { ART, loadArt, TOWN_HOUSES } from "./art";
+import { ART, loadArt, pageKey, TOWN_HOUSES } from "./art";
+import { Feel, dustColour, type SwayTree } from "./feel";
 import materialsData from "../../../content/base/materials.json";
 import gatheringData from "../../../content/base/gathering.json";
 import classicRules from "../../../content/rulesets/classic.json";
@@ -67,7 +68,8 @@ const toB64 = (u: Uint8Array) => { let s = ""; for (let i = 0; i < u.length; i +
 const fromB64 = (b: string, into: Uint8Array) => { const s = atob(b); for (let i = 0; i < s.length && i < into.length; i++) into[i] = s.charCodeAt(i); };
 
 // ---------- Chunk drawing ----------
-interface ChunkData { key: string; img: Phaser.GameObjects.Image; sprites: Phaser.GameObjects.Image[]; regions: Uint8Array; lastUsed: number; nodes: ResourceNode[]; water: number[] }
+interface ChunkData { key: string; img: Phaser.GameObjects.Image; sprites: Phaser.GameObjects.Image[]; regions: Uint8Array; lastUsed: number; nodes: ResourceNode[]; water: number[];
+  trees: SwayTree[]; byNode: Map<string, { img: Phaser.GameObjects.Image; shadow: Phaser.GameObjects.Image }> }
 
 
 // ---------- Explored map: drawn cell by cell as land is revealed ----------
@@ -125,17 +127,20 @@ class WalkScene extends Phaser.Scene {
   sparkles!: Phaser.GameObjects.Graphics;
   shadowKeys = new Map<string, { key: string; ox: number; oy: number }>();
   quick = new Map<string, Phaser.GameObjects.Image>();
+  feel!: Feel;
+  stepAcc = 0; stepSide = 1;
 
   create() {
     if (ART) {
       // Rounded pixels (default): the atlas doubled with EPX and drawn smoothly at half scale. Crisp: as-is, nearest.
       this.AS = SETTINGS.pixels === "rounded" ? 2 : 1;
-      const tex = this.AS === 2 ? this.textures.addCanvas("art", epx2(ART.img))! : this.textures.addImage("art", ART.img)!;
-      for (const [name, [x, y, w, h]] of Object.entries(ART.frames)) tex.add(name, 0, x * this.AS, y * this.AS, w * this.AS, h * this.AS);
-      tex.setFilter(this.AS === 2 ? Phaser.Textures.FilterMode.LINEAR : Phaser.Textures.FilterMode.NEAREST);
+      const texs = ART.imgs.map((img, p) => this.AS === 2 ? this.textures.addCanvas(`art${p}`, epx2(img))! : this.textures.addImage(`art${p}`, img)!);
+      for (const [name, [x, y, w, h, p]] of Object.entries(ART.frames)) texs[p ?? 0].add(name, 0, x * this.AS, y * this.AS, w * this.AS, h * this.AS);
+      for (const tex of texs) tex.setFilter(this.AS === 2 ? Phaser.Textures.FilterMode.LINEAR : Phaser.Textures.FilterMode.NEAREST);
     }
     const save = loadSave();
     this.gs = new Gathering(content, SEED, richness, (n) => this.redrawChunkOf(n));
+    this.gs.onSwing = (n, outcome, m, depleted) => this.swingFeel(n, outcome, m, depleted);
     this.gs.fromSave(save?.gather);
     this.panels = new Panels(content, this.gs);
     (window as any).waystone = this; // handle for scripted tests
@@ -156,6 +161,7 @@ class WalkScene extends Phaser.Scene {
     this.player = this.add.container(this.px * TILE, this.py * TILE, [body, nose]).setDepth(1000);
 
     this.sparkles = this.add.graphics().setDepth(1).setBlendMode(Phaser.BlendModes.ADD);
+    this.feel = new Feel(this, this.AS);
     this.cameras.main.setZoom(DPR);
     this.cameras.main.startFollow(this.player, true, 0.15, 0.15);
     if (this.game.renderer.type === Phaser.WEBGL) {
@@ -215,7 +221,7 @@ class WalkScene extends Phaser.Scene {
         const f = `house#${k}`; if (!ART.frames[f]) continue;
         const h = ART.frames[f][3], y = sy + dy * TILE;
         this.addShadow(f, sx + dx * TILE, y, 1, 10, 0.9);
-        this.add.image(sx + dx * TILE, y, "art", f).setOrigin(0.5, (h - 10) / h).setScale(1 / this.AS).setDepth(y);
+        this.add.image(sx + dx * TILE, y, pageKey(f), f).setOrigin(0.5, (h - 10) / h).setScale(1 / this.AS).setDepth(y);
       }
       this.add.text(sx, sy - 11 * TILE, "Starting Town", { fontFamily: "Georgia, serif", fontSize: "28px", color: "#fff6d5", stroke: "#000", strokeThickness: 4, resolution: DPR * 2 } as any).setOrigin(0.5).setDepth(1e9);
       return;
@@ -240,7 +246,7 @@ class WalkScene extends Phaser.Scene {
   addShadow(frame: string, x: number, y: number, scale: number, foot: number, k = 1): Phaser.GameObjects.Image {
     let sh = this.shadowKeys.get(frame);
     if (!sh) {
-      const [fx, fy, w, h] = ART!.frames[frame]; const c = castShadow(ART!.img, fx, fy, w, h, k);
+      const [fx, fy, w, h, p] = ART!.frames[frame]; const c = castShadow(ART!.imgs[p ?? 0], fx, fy, w, h, k);
       const key = `shadow:${frame}`; this.textures.addCanvas(key, c.canvas)!.setFilter(Phaser.Textures.FilterMode.LINEAR);
       sh = { key, ox: c.ox, oy: c.oy }; this.shadowKeys.set(frame, sh);
     }
@@ -345,19 +351,23 @@ class WalkScene extends Phaser.Scene {
   installChunk(cx: number, cy: number, art: ChunkArt, src: HTMLCanvasElement) {
     const key = `${cx},${cy}`;
     const old = this.chunks.get(key);
-    if (old) { old.img.destroy(); old.sprites.forEach((o) => o.destroy()); this.textures.remove(old.key); this.chunks.delete(key); }
+    if (old) { old.img.destroy(); old.sprites.forEach((o) => { this.tweens.killTweensOf(o); o.destroy(); }); this.textures.remove(old.key); this.chunks.delete(key); }
     const tkey = `chunk:${key}:${this.chunkSeq++}`;
     this.textures.addCanvas(tkey, src);
     const img = this.add.image(cx * CHUNK * TILE, cy * CHUNK * TILE, tkey).setOrigin(0).setDepth(0).setScale(1 / this.AS);
     this.textures.get(tkey).setFilter(this.AS === 2 ? Phaser.Textures.FilterMode.LINEAR : Phaser.Textures.FilterMode.NEAREST);
     // Trees stand up out of the ground: own sprites, sorted by their foot so you can walk behind them.
+    const trees: SwayTree[] = [], byNode: ChunkData["byNode"] = new Map();
     const sprites = art.tall.flatMap((t) => {
       const [, , , h] = ART!.frames[t.frame];
-      return [this.addShadow(t.frame, t.x, t.y, t.scale, t.foot),
-        this.add.image(t.x, t.y, "art", t.frame).setOrigin(0.5, (h - t.foot) / h).setScale(t.scale / this.AS).setDepth(t.y)];
+      const shadow = this.addShadow(t.frame, t.x, t.y, t.scale, t.foot);
+      const img = this.add.image(t.x, t.y, pageKey(t.frame), t.frame).setOrigin(0.5, (h - t.foot) / h).setScale(t.scale / this.AS).setDepth(t.y);
+      trees.push({ img, group: t.group, n: ART!.groups[t.group]?.length ?? 1, phase: hash2(seedInt ^ 0x5a1, Math.round(t.x), Math.round(t.y)), node: t.node });
+      if (t.node) byNode.set(t.node, { img, shadow });
+      return [shadow, img];
     });
     for (const t of art.tall) this.drawnTall.add(`${Math.floor(t.x / TILE)},${Math.floor(t.y / TILE)}`);
-    this.chunks.set(key, { key: tkey, img, sprites, regions: art.regions, lastUsed: this.time.now, nodes: art.nodes, water: art.water });
+    this.chunks.set(key, { key: tkey, img, sprites, regions: art.regions, lastUsed: this.time.now, nodes: art.nodes, water: art.water, trees, byNode });
     this.dropQuick(key);
   }
   chunkSeq = 0;
@@ -430,7 +440,7 @@ class WalkScene extends Phaser.Scene {
     const cap = Math.max(need + 6, this.AS === 2 ? (this.touch ? 16 : 36) : this.touch ? 36 : 80); // rounded chunks are 4x the memory
     if (this.chunks.size > cap) {
       const old = [...this.chunks.entries()].filter(([k]) => !this.redraws.has(k)).sort((a, b) => a[1].lastUsed - b[1].lastUsed).slice(0, this.chunks.size - cap);
-      for (const [k, c] of old) { c.img.destroy(); c.sprites.forEach((o) => o.destroy()); this.textures.remove(c.key); this.chunks.delete(k); }
+      for (const [k, c] of old) { c.img.destroy(); c.sprites.forEach((o) => { this.tweens.killTweensOf(o); o.destroy(); }); this.textures.remove(c.key); this.chunks.delete(k); }
     }
     for (const k of [...this.quick.keys()]) { const [cx, cy] = k.split(",").map(Number); if (cx < x0 || cx > x1 || cy < y0 || cy > y1) this.dropQuick(k); }
   }
@@ -472,6 +482,7 @@ class WalkScene extends Phaser.Scene {
       const sp = WALK * throttle * (regionInfo.get(this.regionAt(this.px, this.py))!.speed ?? 1) * (k.SHIFT.isDown ? 1.8 : 1) * (this.testSpeed ? 8 : 1) * dt;
       const nx = this.px + mx * sp, ny = this.py + my * sp;
       const ok = (x: number, y: number) => x > 1 && y > 1 && x < SIZE - 1 && y < SIZE - 1 && isWalkable(this.regionAt(x, y));
+      if (ok(nx, ny) || ok(nx, this.py) || ok(this.px, ny)) this.footsteps(sp / dt, dt);
       if (ok(nx, ny)) { this.px = nx; this.py = ny; }
       else if (ok(nx, this.py)) this.px = nx;
       else if (ok(this.px, ny)) this.py = ny;
@@ -483,6 +494,8 @@ class WalkScene extends Phaser.Scene {
     this.updateChunks();
     if (this.light) this.light.time = this.time.now / 1000;
     this.drawSparkles();
+    this.feel.update(dt, { x: this.px * TILE, y: this.py * TILE });
+    if (ART) this.feel.sway([...this.chunks.values()].map((c) => c.trees), this.cameras.main.worldView, this.time.now / 1000);
 
     // Region names: announce after standing in a new region for 1.5 s.
     const here = this.regionAt(this.px, this.py);
@@ -521,6 +534,34 @@ class WalkScene extends Phaser.Scene {
 
     if (this.time.now - this.lastSave > 5000) this.save();
     this.drawHud();
+  }
+
+  /** Footstep dust: a puff each step, more when running; none in water. */
+  footsteps(speed: number, dt: number) {
+    if (!ART) return;
+    this.stepAcc += speed * dt;
+    if (this.stepAcc < 0.75) return; this.stepAcc = 0; this.stepSide = -this.stepSide;
+    const c = dustColour(this.regionAt(this.px, this.py)); if (c === null) return;
+    const side = this.stepSide * 4, ax = Math.cos(this.facing + Math.PI / 2) * side, ay = Math.sin(this.facing + Math.PI / 2) * side;
+    this.feel.dust(this.px * TILE + ax, this.py * TILE + ay, c, speed > WALK * 1.4 ? 2 : 1);
+  }
+
+  /** Chips, sparks and drops on every swing; the tree topples when it's used up. */
+  swingFeel(n: ResourceNode, outcome: string, m: Material | undefined, depleted: boolean) {
+    if (!ART) return;
+    const [ox, oy] = decorOffset(seedInt, n.x, n.y);
+    const x = (n.x + 0.5 + ox) * TILE, y = (n.y + 0.5 + oy) * TILE;
+    const spr = this.chunks.get(`${Math.floor(n.x / CHUNK)},${Math.floor(n.y / CHUNK)}`)?.byNode.get(n.id);
+    if (outcome === "success" || outcome === "fail") {
+      this.feel.hit(n.kind, n.kind === "tree" ? x + (this.px * TILE < x ? -6 : 6) : x, y, outcome === "success");
+      if (n.kind === "tree" && !depleted) this.feel.shake(spr?.img);
+    }
+    if (outcome === "success" && m) {
+      const hex = (h: string) => parseInt(h.slice(1), 16);
+      this.feel.drop(x, y, m.class === "wood", hex(m.tint[1]), hex(m.tint[2]));
+    }
+    if (depleted && n.kind === "tree") this.feel.topple(spr?.img, spr?.shadow, this.px * TILE);
+    if (depleted && n.kind === "rock") for (let i = 0; i < 4; i++) this.feel.dust(x + (Math.random() - 0.5) * 20, y - 8, 0xb8ad9c, 2);
   }
 
   /** Water sparkles: a few glints per water tile twinkle in and out (additive, world space). */

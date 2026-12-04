@@ -3,7 +3,7 @@
 // When the server arrives, gatherOnce moves there and this file only sends "gather node X".
 import type { ResourceNode } from "../../shared/src/world/nodes";
 import type { ResourceClass, Richness } from "../../shared/src/world/richness";
-import type { Content } from "../../shared/src/rules/content";
+import type { Content, Material } from "../../shared/src/rules/content";
 import { gatherOnce, nodeNow, tableFor, type Gatherer, type NodeDelta, type NodeStage } from "../../shared/src/rules/gather";
 import { skillValue } from "../../shared/src/rules/skills";
 
@@ -20,6 +20,8 @@ export class Gathering {
   messages: Message[] = [];
   job: Job | null = null;
   swingAnim = 0; // 0..1 while a swing plays
+  /** Game-feel hook: called after every swing (chips, drops, toppling). */
+  onSwing: ((n: ResourceNode, outcome: string, material: Material | undefined, depleted: boolean) => void) | null = null;
 
   constructor(
     private c: Content, private seed: string,
@@ -64,6 +66,7 @@ export class Gathering {
     j.nextSwing = sceneNow + swing;
 
     const r = gatherOnce({ content: this.c, seed: this.seed, now: nowSec(), rand: Math.random, richness: this.richness }, j.node, this.deltas.get(j.node.id), this.g);
+    this.onSwing?.(j.node, r.outcome, r.material, !!r.depleted);
     const skillName = this.c.gathering.skills[this.c.gathering.nodes[j.node.kind].skill].name;
     if (r.skillUp) this.say(`Your ${skillName} skill has increased to ${r.skillUp.value.toFixed(1)}.`, "#8fd3ff");
     switch (r.outcome) {
